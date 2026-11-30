@@ -12,8 +12,7 @@ from shared.protocol import Actions, make_response
 HandlerFn = Callable[[ClientSession, Dict[str, Any]], Any]
 
 
-class BusinessError(ValueError):
-    """Ngoại lệ nghiệp vụ để trả thông báo lỗi rõ ràng về Client mà không ghi lỗi hệ thống."""
+from shared.base import BusinessError
 
 
 @dataclass(frozen=True)

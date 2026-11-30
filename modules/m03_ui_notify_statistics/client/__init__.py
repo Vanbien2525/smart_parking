@@ -1,3 +1,18 @@
-"""M03 Client Package (Scaffold).
-Không eager-import PySide6 ở cấp package để bảo vệ môi trường Server Headless.
+"""Client package của Module M03 — UI, Thông báo & Thống kê.
+
+Phụ trách: Trần Văn Minh (@VanMinh11033)
 """
+
+from .controllers import (
+    MainWindowController,
+    MonitorClientController,
+    NotificationClientController,
+    StatisticsClientController,
+)
+
+__all__ = [
+    "MainWindowController",
+    "NotificationClientController",
+    "MonitorClientController",
+    "StatisticsClientController",
+]
