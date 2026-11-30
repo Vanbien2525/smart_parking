@@ -1,0 +1,61 @@
+"""Shared foundation contracts, constants, protocol, and validators."""
+
+from shared.base import (
+    BaseClientController,
+    BaseController,
+    BaseRepository,
+    BaseService,
+    BusinessError,
+    ModuleRegistrationError,
+    ModuleRegistry,
+    ServiceResult,
+)
+from shared.constants import (
+    AccountStatus,
+    AuthResults,
+    LogLevels,
+    Roles,
+    ShiftTypes,
+    SlotStatus,
+    VehicleStatus,
+    VehicleTypes,
+)
+from shared.protocol import (
+    Actions,
+    HEADER_STRUCT,
+    MAX_FRAME_SIZE,
+    MsgType,
+    PushEvents,
+    make_request,
+    make_response,
+    recv_frame,
+    send_frame,
+)
+
+__all__ = [
+    "BaseClientController",
+    "BaseController",
+    "BaseRepository",
+    "BaseService",
+    "BusinessError",
+    "ModuleRegistrationError",
+    "ModuleRegistry",
+    "ServiceResult",
+    "AccountStatus",
+    "Actions",
+    "AuthResults",
+    "LogLevels",
+    "MsgType",
+    "PushEvents",
+    "Roles",
+    "ShiftTypes",
+    "SlotStatus",
+    "VehicleStatus",
+    "VehicleTypes",
+    "HEADER_STRUCT",
+    "MAX_FRAME_SIZE",
+    "make_request",
+    "make_response",
+    "recv_frame",
+    "send_frame",
+]
