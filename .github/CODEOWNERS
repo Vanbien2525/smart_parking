@@ -1,0 +1,18 @@
+# SMART PARKING - MODULAR MVC
+# Default owner - Team Leader
+* @Vanbien2525
+
+# M01 - Nguyen Van Bien
+/modules/m01_core_network/ @Vanbien2525
+
+# M02 - Nguyen Viet Hau
+/modules/m02_auth_database_infra/ @VietHau1010
+
+# M03 - Tran Van Minh
+/modules/m03_ui_notify_statistics/ @VanMinh11033
+
+# M04 - Nguyen Thanh Long
+/modules/m04_vehicle_approval_slots/ @Long2010dau
+
+# M05 - Cao Truc Ny
+/modules/m05_gate_ai_ocr/ @kanh09
