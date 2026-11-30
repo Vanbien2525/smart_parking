@@ -1,24 +1,14 @@
-"""Giao diện Hộp thư Thông báo của Cư dân (3.6.1 – 3.6.3)."""
+"""Giao diện Hộp thư Thông báo của Cư dân (3.6.1 – 3.6.3).
 
-from typing import Optional
+Facade re-exporting từ modules.m03_ui_notify_statistics.client.views.resident_notify_view
+đảm bảo tương thích ngược 100% cho toàn bộ giao diện và luồng kiểm thử cũ.
+"""
 
-from PySide6.QtWidgets import QWidget
+try:
+    from modules.m03_ui_notify_statistics.client.views.resident_notify_view import (
+        ResidentNotifyView,
+    )
 
-from client.network.socket_client import SocketClient
-from client.ui.staff.staff_monitor_notify_view import StaffNotifyInboxView
-
-
-class ResidentNotifyView(StaffNotifyInboxView):
-    """Màn hình 3.6 Hộp thư Thông báo Cư dân: Xem danh sách, chi tiết, ACK & Đánh dấu đã đọc."""
-
-    def __init__(
-        self,
-        socket_client: Optional[SocketClient] = None,
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(
-            socket_client=socket_client,
-            section_code="3.6",
-            role_title="Cư dân Chung cư Đào Tiên",
-            parent=parent,
-        )
+    __all__ = ["ResidentNotifyView"]
+except ImportError:
+    __all__ = []

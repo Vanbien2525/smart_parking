@@ -1,6 +1,37 @@
-"""Module 03: UI Shell, Notifications, 2D/3D Monitoring & Statistics.
-Thành viên phụ trách: Trần Văn Minh — @VanMinh11033
-STATUS: SCAFFOLD (PHASE 2 - SHARED FOUNDATION)
+"""Module M03 — UI, Thông báo & Thống kê (Trần Văn Minh - @VanMinh11033).
+
+Trách nhiệm:
+- Model: NotificationRepository, MonitorRepository, StatisticsRepository.
+- Service: NotificationService, MonitorService, StatisticsService.
+- Server Controller: NotifyController, MonitorStatsController, register_m03_routes.
+- Client Controller: MainWindowController, NotificationClientController, MonitorClientController, StatisticsClientController.
+- Client View: MainWindow, Parking3DSceneWidget, ManagerViews, StaffViews, ResidentNotifyView.
 """
 
-__all__ = ["models", "services", "controllers"]
+from .controllers import (
+    MonitorStatsController,
+    NotifyController,
+    register_m03_routes,
+)
+from .models import (
+    MonitorRepository,
+    NotificationRepository,
+    StatisticsRepository,
+)
+from .services import (
+    MonitorService,
+    NotificationService,
+    StatisticsService,
+)
+
+__all__ = [
+    "NotificationRepository",
+    "MonitorRepository",
+    "StatisticsRepository",
+    "NotificationService",
+    "MonitorService",
+    "StatisticsService",
+    "NotifyController",
+    "MonitorStatsController",
+    "register_m03_routes",
+]
