@@ -5,14 +5,22 @@ import threading
 from dataclasses import dataclass
 from typing import Optional
 
+from modules.core_network.server.controllers.admin import register_admin_routes
+from modules.monitoring_notify_stats.server.controllers.monitor import register_monitor_routes
+from modules.auth_infra_billing.server.controllers.auth import register_auth_hr_routes
+from modules.auth_infra_billing.server.controllers.infra import register_infra_pricing_routes
+from modules.auth_infra_billing.server.controllers.billing import register_billing_routes
+from modules.monitoring_notify_stats.server.controllers.notify import register_notify_routes
+from modules.vehicle_slots.server.controllers.vehicle import register_vehicle_routes
+from modules.gate_ai_ocr.server.controllers.gate import register_gate_routes
 from server.config import ServerConfig, ensure_storage_dirs
-from server.core.file_logger import FileLogger
-from server.core.otp_service import OTPService
-from server.core.router import Router
-from server.core.session_manager import SessionManager
-from server.core.socket_server import SocketServer
-from server.core.state_store import StateStore
-from shared.constants import LogLevels
+from modules.core_network.server.services.file_logger import FileLogger
+from modules.core_network.server.services.otp_service import OTPService
+from modules.core_network.server.network.router import Router
+from modules.core_network.server.models.session_manager import SessionManager
+from modules.core_network.server.network.socket_server import SocketServer
+from modules.core_network.server.models.state_store import StateStore
+from modules.core_network.shared.constants import LogLevels
 
 
 @dataclass
@@ -48,91 +56,55 @@ def build_server_context(config: Optional[ServerConfig] = None) -> ServerContext
         otp_service=otp_service,
         router=router,
     )
-    _register_available_handlers(ctx)
+    register_routes(ctx)
     return ctx
 
 
-def _register_available_handlers(ctx: ServerContext) -> None:
-    """Đăng ký các module handler hiện diện trên nhánh hiện tại."""
-    try:
-        from server.handlers.monitor_admin_handler import register_monitor_admin_routes
-
-        register_monitor_admin_routes(
-            ctx.router,
-            session_manager=ctx.session_manager,
-            file_logger=ctx.file_logger,
-            state_store=ctx.state_store,
-        )
-    except ImportError:
-        pass
-
-    try:
-        from server.handlers.auth_handler import register_auth_hr_routes
-
-        register_auth_hr_routes(
-            ctx.router,
-            session_manager=ctx.session_manager,
-            file_logger=ctx.file_logger,
-            otp_service=ctx.otp_service,
-        )
-    except ImportError:
-        pass
-
-    try:
-        from server.handlers.infra_handler import register_infra_pricing_routes
-
-        register_infra_pricing_routes(
-            ctx.router,
-            file_logger=ctx.file_logger,
-        )
-    except ImportError:
-        pass
-
-    try:
-        from server.handlers.billing_handler import register_billing_routes
-
-        register_billing_routes(
-            ctx.router,
-            file_logger=ctx.file_logger,
-        )
-    except ImportError:
-        pass
-
-    try:
-        from server.handlers.notify_handler import register_notify_routes
-
-        register_notify_routes(
-            ctx.router,
-            session_manager=ctx.session_manager,
-            file_logger=ctx.file_logger,
-        )
-    except ImportError:
-        pass
-
-    try:
-        from server.handlers.vehicle_handler import register_vehicle_routes
-
-        register_vehicle_routes(
-            ctx.router,
-            file_logger=ctx.file_logger,
-            cavet_dir=ctx.config.cavet_dir,
-        )
-    except ImportError:
-        pass
-
-    try:
-        from server.handlers.gate_handler import register_gate_routes
-
-        register_gate_routes(
-            ctx.router,
-            file_logger=ctx.file_logger,
-            state_store=ctx.state_store,
-            session_manager=ctx.session_manager,
-            gates_in_dir=ctx.config.gates_in_dir,
-            gates_out_dir=ctx.config.gates_out_dir,
-        )
-    except ImportError:
-        pass
+def register_routes(ctx: ServerContext) -> None:
+    register_admin_routes(
+        ctx.router,
+        session_manager=ctx.session_manager,
+        file_logger=ctx.file_logger,
+        state_store=ctx.state_store,
+    )
+    register_monitor_routes(
+        ctx.router,
+        session_manager=ctx.session_manager,
+        file_logger=ctx.file_logger,
+        state_store=ctx.state_store,
+    )
+    register_auth_hr_routes(
+        ctx.router,
+        session_manager=ctx.session_manager,
+        file_logger=ctx.file_logger,
+        otp_service=ctx.otp_service,
+    )
+    register_infra_pricing_routes(
+        ctx.router,
+        file_logger=ctx.file_logger,
+    )
+    register_billing_routes(
+        ctx.router,
+        file_logger=ctx.file_logger,
+    )
+    register_notify_routes(
+        ctx.router,
+        session_manager=ctx.session_manager,
+        file_logger=ctx.file_logger,
+    )
+    register_vehicle_routes(
+        ctx.router,
+        file_logger=ctx.file_logger,
+        cavet_dir=ctx.config.cavet_dir,
+    )
+    register_gate_routes(
+        ctx.router,
+        file_logger=ctx.file_logger,
+        state_store=ctx.state_store,
+        session_manager=ctx.session_manager,
+        gates_in_dir=ctx.config.gates_in_dir,
+        gates_out_dir=ctx.config.gates_out_dir,
+    )
 
 
 def create_socket_server(
@@ -157,12 +129,12 @@ def main() -> int:
 
     # Khởi tạo PostgreSQL Pool & tự động đồng bộ hóa đơn tháng hiện tại nếu DB sẵn sàng
     try:
-        from server import db
-        from server.handlers.billing_handler import BillingHandler
+        from modules.auth_infra_billing.database import db
+        from modules.auth_infra_billing.server.models.billing import BillingModel
 
         db.init_pool(ctx.config)
         if db.is_pool_ready():
-            billing = BillingHandler(file_logger=ctx.file_logger)
+            billing = BillingModel(file_logger=ctx.file_logger)
             res = billing.generate_monthly_invoices()
             print(
                 f"[SmartParking Server] Đã đồng bộ hóa đơn kỳ {res['ky_thu_thang_nam']} "
@@ -207,7 +179,7 @@ def main() -> int:
         print("\n[SmartParking Server] Đang dừng máy chủ an toàn...")
         server.stop()
         try:
-            from server import db
+            from modules.auth_infra_billing.database import db
 
             db.close_pool()
         except Exception:

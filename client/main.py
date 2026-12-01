@@ -4,16 +4,17 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from client.network.socket_client import SocketClient
-from client.ui.auth.login_dialog import LoginDialog
-from client.ui.main_window import MainWindow
-from client.ui.theme.components import apply_theme
+from modules.core_network.client.network.socket_client import SocketClient
+from modules.auth_infra_billing.client.views.login_dialog import LoginDialog
+from client.composition import create_main_window
+from modules.monitoring_notify_stats.client.theme.components import apply_theme
 
 
 def run_app(argv: Optional[list[str]] = None) -> int:
@@ -32,7 +33,8 @@ def run_app(argv: Optional[list[str]] = None) -> int:
                 break
 
             session_info = dict(login_dlg.login_result)
-            window = MainWindow(session_info=session_info, socket_client=socket_client)
+            login_dlg.deleteLater()
+            window = create_main_window(session_info=session_info, socket_client=socket_client)
 
             reopen_login = {"flag": False}
 
@@ -43,6 +45,7 @@ def run_app(argv: Optional[list[str]] = None) -> int:
             window.logout_requested.connect(_back_to_login)
             window.session_revoked.connect(_back_to_login)
 
+            window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             window.show()
             window.load_initial_data()
             app.exec()

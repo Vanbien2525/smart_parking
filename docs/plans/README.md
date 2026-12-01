@@ -1,5 +1,7 @@
 # Kế Hoạch Triển Khai Dự Án Smart Parking — Chung Cư Đào Tiên (5 Thành Viên)
 
+Các kế hoạch bên dưới ghi nhận giai đoạn trước MVC. [Cây module và phân công hiện tại](../../README.md#cấu-trúc-mvc-theo-module).
+
 Tài liệu này tổng hợp bộ kế hoạch kỹ thuật chi tiết cho toàn bộ **5 thành viên**, được đồng bộ theo hệ thống thiết kế tại [`DESIGN_SYSTEM.md`](../../DESIGN_SYSTEM.md), [`design_dna.json`](../../design_dna.json) và kiến trúc **Python Desktop (`PySide6`) Client–Server qua TCP Socket + PostgreSQL (18 bảng chuẩn) + State/File Logs JSONL**.
 
 ---

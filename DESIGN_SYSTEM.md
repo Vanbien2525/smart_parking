@@ -2,9 +2,9 @@
 
 > **Nguyên tắc vàng:** Cả 5 thành viên (**Biên, Hậu, Minh, Long, Ny**) **KHÔNG tự nghĩ màu, font chữ hay padding riêng** trong từng màn hình. Mọi giao diện PySide6 đều dùng chung 4 file lõi:
 > - [design_dna.json](design_dna.json) — Hồ sơ Design DNA 3 chiều (Design System, Design Style, Visual Effects)
-> - [client/ui/theme/tokens.py](client/ui/theme/tokens.py) — Hằng số màu, font, kích thước và mapping trạng thái CSDL
-> - [client/ui/theme/styles.qss](client/ui/theme/styles.qss) — Stylesheet PySide6 toàn cục
-> - [client/ui/theme/components.py](client/ui/theme/components.py) — Bộ Widget tái sử dụng chuẩn Enterprise
+> - [modules/monitoring_notify_stats/client/theme/tokens.py](modules/monitoring_notify_stats/client/theme/tokens.py) — Hằng số màu, font, kích thước và mapping trạng thái CSDL
+> - [modules/monitoring_notify_stats/client/theme/styles.qss](modules/monitoring_notify_stats/client/theme/styles.qss) — Stylesheet PySide6 toàn cục
+> - [modules/monitoring_notify_stats/client/theme/components.py](modules/monitoring_notify_stats/client/theme/components.py) — Bộ Widget tái sử dụng chuẩn Enterprise
 
 ---
 
