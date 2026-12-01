@@ -1,91 +1,329 @@
-# Smart Parking · Bãi giữ xe chung cư Đào Tiên
+# Smart Parking · Hệ thống quản lý bãi giữ xe chung cư Đào Tiên
 
-Đồ án môn **Lập trình mạng** mô phỏng hoạt động của bãi xe chung cư từ lúc cư dân đăng ký phương tiện đến khi nhân viên quét biển số ở cổng. Mỗi máy trạm chạy ứng dụng desktop **PySide6**. Một **TCP Server** dùng chung xác thực tài khoản, kiểm tra quyền, xử lý nghiệp vụ và truy cập **PostgreSQL**.
+**Đồ án môn Lập trình mạng** · Python · PySide6 · TCP Socket · PostgreSQL
 
-## Chức năng theo vai trò
+Smart Parking kết nối các máy trạm của cư dân, nhân viên trực cổng, quản lý và quản trị viên với một Server chung. Một hồ sơ xe đi qua nhiều máy trạm: cư dân gửi ảnh cà vẹt, quản lý duyệt và gán chỗ, nhân viên nhận diện biển số tại cổng. Các máy cùng tra cứu trạng thái do Server quản lý. Khi có cảnh báo khẩn, Server có thể gửi thông báo tới các Client đang kết nối ngay cả khi người dùng chưa bấm tải lại.
 
-| Người sử dụng | Công việc trong ứng dụng |
-| --- | --- |
-| Cư dân | Đăng ký xe và gửi ảnh cà vẹt, xin thêm chỗ đỗ, tra cứu xe của mình, xem hóa đơn, mô phỏng thanh toán QR và nhận thông báo. |
-| Nhân viên trực cổng | Nhận diện biển số bằng camera/OCR, xác nhận xe vào và ra, thu phí xe vãng lai, tra cứu phương tiện và xem doanh thu ca. |
-| Quản lý | Duyệt hồ sơ và gán chỗ đỗ, quản lý nhân sự, khu vực và bảng giá, theo dõi công nợ, xem thống kê và phát cảnh báo khẩn. |
-| Admin | Xem tài khoản, phiên TCP, nhật ký và báo cáo. Server chặn các action thay đổi dữ liệu của vai trò này. |
+[Thành viên và module](#cấu-trúc-mvc-theo-module) · [Cây thư mục đầy đủ](#cây-thư-mục-đầy-đủ) · [Kiến trúc Client–Server](#kiến-trúc-client-và-server) · [Cài đặt](#cài-đặt-trên-windows) · [Chạy trên mạng LAN](#chạy-client-và-server) · [Kiểm thử](#kiểm-tra)
 
 ## Cấu trúc MVC theo module
 
-| Module | Thành viên | Phần việc và ví dụ để trình bày |
+Mỗi thành viên phụ trách một thư mục trong `modules/`. Mở liên kết ở cột **Module** để xem README riêng, lần theo một luồng MVC trong mã nguồn và chạy test của thành viên đó. Tài khoản phụ trách từng đường dẫn được khai báo trong [CODEOWNERS](.github/CODEOWNERS).
+
+| Thành viên | Module | Phạm vi phụ trách |
 | --- | --- | --- |
-| [`core_network`](modules/core_network/) | **Biên** · [@Vanbien2525](https://github.com/Vanbien2525) | Giao thức TCP, router, phiên, heartbeat, log và dịch vụ gửi OTP. **Demo:** Admin xem các phiên đang kết nối. |
-| [`auth_infra_billing`](modules/auth_infra_billing/) | **Hậu** · [@VietHau1010](https://github.com/VietHau1010) | PostgreSQL, đăng nhập, nhân sự, danh mục ô đỗ, bảng giá và hóa đơn. **Demo:** cư dân đăng nhập hoặc thanh toán hóa đơn tháng. |
-| [`monitoring_notify_stats`](modules/monitoring_notify_stats/) | **Minh** · [@VanMinh11033](https://github.com/VanMinh11033) | Khung giao diện, giám sát bãi 2D/3D, thống kê, lịch sử và thông báo. **Demo:** quản lý phát cảnh báo, nhân viên nhận và xác nhận trên Client khác. |
-| [`vehicle_slots`](modules/vehicle_slots/) | **Long** · [@Long2010dau](https://github.com/Long2010dau) | Hồ sơ xe cư dân, duyệt xe, phân bổ và thu hồi chỗ đỗ. **Demo:** cư dân tra cứu xe đã được gán ô. |
-| [`gate_ai_ocr`](modules/gate_ai_ocr/) | **Ny** · [@kanh09](https://github.com/kanh09) | Webcam, OCR, kiểm soát cổng, phí vãng lai và doanh thu ca. **Demo:** nhận diện cùng một biển số ở cổng vào và cổng ra. |
+| **Biên** · Trưởng nhóm · [@Vanbien2525](https://github.com/Vanbien2525) | [`core_network`](modules/core_network/README.md) | Thiết kế giao thức TCP, xử lý kết nối hai phía, định tuyến, phân quyền, quản lý phiên và heartbeat. Cung cấp dịch vụ gửi OTP, ghi nhật ký, dashboard quản lý và các màn hình Admin chỉ đọc. |
+| **Hậu** · [@VietHau1010](https://github.com/VietHau1010) | [`auth_infra_billing`](modules/auth_infra_billing/README.md) | Thiết kế schema và lớp kết nối PostgreSQL. Xử lý đăng nhập, khôi phục mật khẩu, hồ sơ, nhân sự, danh mục khu vực và ô đỗ, bảng giá, hóa đơn tháng và thanh toán của cư dân. |
+| **Minh** · [@VanMinh11033](https://github.com/VanMinh11033) | [`monitoring_notify_stats`](modules/monitoring_notify_stats/README.md) | Xây dựng khung giao diện PySide6 dùng chung, sơ đồ bãi 2D/3D, thông báo đẩy và xác nhận cảnh báo khẩn. Phụ trách thống kê doanh thu, lượt xe và lịch sử vào/ra. |
+| **Long** · [@Long2010dau](https://github.com/Long2010dau) | [`vehicle_slots`](modules/vehicle_slots/README.md) | Xử lý đăng ký, sửa hoặc ngừng xe cư dân, tải ảnh cà vẹt, duyệt hồ sơ, gán ô cho xe, cấp thêm hoặc thu hồi chỗ theo căn hộ và tra cứu vị trí xe. |
+| **Ny** · [@kanh09](https://github.com/kanh09) | [`gate_ai_ocr`](modules/gate_ai_ocr/README.md) | Đọc webcam, nhận diện biển số, đối chiếu xe ở cổng vào/ra, chặn lượt vào trùng, tính phí vãng lai, tra cứu xe cho nhân viên và tổng hợp tiền thu theo ca. |
 
-Mỗi thư mục module có README dẫn đến View, Controller hai phía, Model và test của người phụ trách. GitHub sử dụng bảng phân công trong [CODEOWNERS](.github/CODEOWNERS).
+Một ô đỗ minh họa cách các module phối hợp. Hậu quản lý danh mục ô và khu vực. Long dùng danh mục đó để gán một ô cho xe cư dân. Ny ghi nhận lúc xe thực sự vào hoặc rời ô. Minh hiển thị tình trạng sử dụng trên sơ đồ bãi. Các thao tác đi qua kết nối và router do Biên phụ trách.
 
-### Cây thư mục
+## Cây thư mục đầy đủ
+
+Cây dưới đây hiển thị toàn bộ file được Git theo dõi, gồm năm module, các điểm khởi động, schema, test, tài liệu và cấu hình mẫu. Mỗi nhánh module ghi trực tiếp **tên thành viên và tài khoản GitHub**. Các file `__init__.py` đánh dấu package Python. Các file `.gitkeep` giữ chỗ cho những thư mục sẽ chứa dữ liệu khi chạy.
 
 ```text
 smart_parking/
+├── modules/                                  # Năm module theo phân công
+│   ├── core_network/                         # Biên · @Vanbien2525 — mạng TCP và quản trị
+│   │   ├── client/
+│   │   │   ├── views/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── admin_views.py
+│   │   │   │   └── dashboard_view.py
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── admin.py
+│   │   │   │   ├── dashboard.py
+│   │   │   │   └── view_controller.py
+│   │   │   ├── network/
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── socket_client.py
+│   │   │   └── __init__.py
+│   │   ├── server/
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── admin.py
+│   │   │   ├── models/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── admin.py
+│   │   │   │   ├── session_manager.py
+│   │   │   │   └── state_store.py
+│   │   │   ├── network/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── router.py
+│   │   │   │   └── socket_server.py
+│   │   │   ├── services/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── file_logger.py
+│   │   │   │   └── otp_service.py
+│   │   │   └── __init__.py
+│   │   ├── shared/
+│   │   │   ├── __init__.py
+│   │   │   ├── constants.py
+│   │   │   ├── protocol.py
+│   │   │   └── validators.py
+│   │   ├── tests/
+│   │   │   ├── __init__.py
+│   │   │   └── test_leader_core.py
+│   │   ├── __init__.py
+│   │   └── README.md
+│   ├── auth_infra_billing/                   # Hậu · @VietHau1010 — tài khoản, hạ tầng, hóa đơn
+│   │   ├── client/
+│   │   │   ├── views/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── bills_payment_view.py
+│   │   │   │   ├── finance_view.py
+│   │   │   │   ├── forgot_password_dialog.py
+│   │   │   │   ├── hr_view.py
+│   │   │   │   ├── infra_pricing_view.py
+│   │   │   │   ├── login_dialog.py
+│   │   │   │   └── profile_view.py
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── bills_payment.py
+│   │   │   │   ├── finance.py
+│   │   │   │   ├── forgot_password_dialog.py
+│   │   │   │   ├── hr.py
+│   │   │   │   ├── infra_pricing.py
+│   │   │   │   ├── login_dialog.py
+│   │   │   │   └── profile.py
+│   │   │   └── __init__.py
+│   │   ├── server/
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── auth.py
+│   │   │   │   ├── billing.py
+│   │   │   │   └── infra.py
+│   │   │   ├── models/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── auth.py
+│   │   │   │   ├── billing.py
+│   │   │   │   └── infra.py
+│   │   │   └── __init__.py
+│   │   ├── database/
+│   │   │   ├── __init__.py
+│   │   │   ├── .gitkeep
+│   │   │   ├── db.py
+│   │   │   ├── reporting.py
+│   │   │   ├── schema.sql
+│   │   │   └── seed_data.sql
+│   │   ├── tests/
+│   │   │   ├── __init__.py
+│   │   │   └── test_hau_db_auth_billing.py
+│   │   ├── __init__.py
+│   │   └── README.md
+│   ├── monitoring_notify_stats/              # Minh · @VanMinh11033 — giám sát, thông báo, thống kê
+│   │   ├── client/
+│   │   │   ├── views/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── main_window.py
+│   │   │   │   ├── resident_notify_view.py
+│   │   │   │   ├── staff_monitor_notify_view.py
+│   │   │   │   └── stats_history_view.py
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── main_window.py
+│   │   │   │   ├── staff_monitor_notify.py
+│   │   │   │   └── stats_history.py
+│   │   │   ├── theme/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── components.py
+│   │   │   │   ├── parking_3d_widget.py
+│   │   │   │   ├── role_shell.py
+│   │   │   │   ├── styles.qss
+│   │   │   │   └── tokens.py
+│   │   │   └── __init__.py
+│   │   ├── server/
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── monitor.py
+│   │   │   │   └── notify.py
+│   │   │   ├── models/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── monitor.py
+│   │   │   │   └── notify.py
+│   │   │   └── __init__.py
+│   │   ├── tests/
+│   │   │   ├── __init__.py
+│   │   │   └── test_minh_notify_stats_3d.py
+│   │   ├── __init__.py
+│   │   └── README.md
+│   ├── vehicle_slots/                        # Long · @Long2010dau — xe cư dân và phân chỗ
+│   │   ├── client/
+│   │   │   ├── views/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── extra_slot_view.py
+│   │   │   │   ├── slot_picker_dialog.py
+│   │   │   │   ├── vehicle_approval_view.py
+│   │   │   │   ├── vehicle_lookup_view.py
+│   │   │   │   └── vehicle_view.py
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── extra_slot.py
+│   │   │   │   ├── slot_picker.py
+│   │   │   │   ├── vehicle_approval.py
+│   │   │   │   ├── vehicle_lookup.py
+│   │   │   │   └── vehicle.py
+│   │   │   └── __init__.py
+│   │   ├── server/
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── vehicle.py
+│   │   │   ├── models/
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── vehicle.py
+│   │   │   └── __init__.py
+│   │   ├── tests/
+│   │   │   ├── __init__.py
+│   │   │   └── test_vehicle_slots.py
+│   │   ├── __init__.py
+│   │   └── README.md
+│   ├── gate_ai_ocr/                          # Ny · @kanh09 — nhận diện biển số và kiểm soát cổng
+│   │   ├── client/
+│   │   │   ├── views/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── gate_in_view.py
+│   │   │   │   ├── gate_out_view.py
+│   │   │   │   ├── shift_revenue_view.py
+│   │   │   │   └── staff_lookup_view.py
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── gate_in.py
+│   │   │   │   ├── gate_out.py
+│   │   │   │   ├── shift_revenue.py
+│   │   │   │   └── staff_lookup.py
+│   │   │   ├── ai/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── camera_worker.py
+│   │   │   │   └── plate_recognizer.py
+│   │   │   └── __init__.py
+│   │   ├── server/
+│   │   │   ├── controllers/
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── gate.py
+│   │   │   ├── models/
+│   │   │   │   ├── __init__.py
+│   │   │   │   └── gate.py
+│   │   │   └── __init__.py
+│   │   ├── tests/
+│   │   │   ├── __init__.py
+│   │   │   └── test_gate_ai.py
+│   │   ├── __init__.py
+│   │   └── README.md
+│   └── __init__.py
 ├── client/
-│   ├── main.py                     # Khởi động ứng dụng desktop
-│   ├── composition.py              # Ghép màn hình theo vai trò và truyền SocketClient
+│   ├── __init__.py
 │   ├── admin_window.py
+│   ├── composition.py                        # Ghép các màn hình cho từng vai trò
+│   ├── main.py                               # Điểm khởi động Client
 │   └── manager_window.py
 ├── server/
-│   ├── main.py                     # Khởi động TCP Server và đăng ký các route
-│   └── config.py                   # Cấu hình mạng, PostgreSQL và đường dẫn lưu trữ
-├── modules/
-│   ├── core_network/               # Biên
-│   │   ├── shared/                 # Giao thức, hằng số và hàm kiểm tra dùng chung
-│   │   ├── client/network/         # SocketClient
-│   │   ├── server/network/         # SocketServer và router
-│   │   └── server/services/        # Gửi OTP và ghi log
-│   ├── auth_infra_billing/         # Hậu
-│   │   └── database/               # Kết nối DB, schema.sql và seed_data.sql
-│   ├── monitoring_notify_stats/    # Minh
-│   │   └── client/theme/           # Widget, bản đồ 3D và stylesheet dùng chung
-│   ├── vehicle_slots/              # Long
-│   └── gate_ai_ocr/                # Ny
-│       └── client/ai/              # Camera và nhận diện biển số
-├── tests/integration/              # Hợp đồng TCP và kiểm thử liên module
-├── storage/                        # Ảnh tải lên, nhật ký và trạng thái lúc chạy
-├── docs/                           # Kế hoạch theo thành viên và kết quả nghiệm thu
-├── .github/CODEOWNERS
+│   ├── __init__.py
+│   ├── config.py                             # Đọc cấu hình và định vị storage
+│   └── main.py                               # Điểm khởi động Server và đăng ký route
+├── tests/
+│   ├── integration/                          # Kiểm thử TCP và PostgreSQL giữa các module
+│   │   ├── tcp_contract.json
+│   │   ├── test_mvc_contract.py
+│   │   └── test_postgres_workflows.py
+│   └── __init__.py
+├── storage/                                  # Dữ liệu được tạo khi ứng dụng chạy
+│   ├── logs/
+│   │   └── .gitkeep
+│   ├── state/
+│   │   └── .gitkeep
+│   └── uploads/
+│       ├── cavet/
+│       │   └── .gitkeep
+│       ├── gates_in/
+│       │   └── .gitkeep
+│       └── gates_out/
+│           └── .gitkeep
+├── docs/
+│   ├── plans/
+│   │   ├── 01_leader_bien_core_network.md
+│   │   ├── 02_hau_db_auth_infra.md
+│   │   ├── 03_minh_ui_notify_stats.md
+│   │   ├── 04_long_vehicle_slots.md
+│   │   ├── 05_ny_gate_ai_ocr.md
+│   │   └── README.md
+│   └── mvc-verification.md
+├── .github/
+│   └── CODEOWNERS
 ├── .env.example
+├── .gitignore
+├── conftest.py                               # Vòng đời Qt trong phiên kiểm thử
+├── design_dna.json
+├── DESIGN_SYSTEM.md
+├── README.md
 └── requirements.txt
 ```
 
-Cây trên ghi các phần riêng của từng module. **Cả năm module** đều có cấu trúc MVC chung dưới đây.
+## Kiến trúc Client và Server
 
-```text
-modules/<tên_module>/
-├── README.md
-├── client/
-│   ├── views/                      # V · Widget PySide6 hiển thị và nhận thao tác
-│   └── controllers/                # C · Điều phối thao tác, yêu cầu TCP và phản hồi
-├── server/
-│   ├── controllers/                # C · Nhận action do router chuyển đến
-│   └── models/                     # M · Quy tắc nghiệp vụ, dữ liệu và trạng thái
-└── tests/                          # Kiểm thử của module
+Client và Server chạy trong hai tiến trình riêng. Trên máy trạm, `client/main.py` khởi tạo ứng dụng Qt và kết nối TCP. Sau đăng nhập, `client/composition.py` ghép các màn hình theo vai trò. Trên máy chủ, `server/main.py` tạo các dịch vụ dùng chung, đăng ký action của năm module và mở cổng lắng nghe. PostgreSQL được truy cập từ phía Server. [Khởi động Client](client/main.py) · [Ghép màn hình](client/composition.py) · [Khởi động Server](server/main.py)
+
+```mermaid
+flowchart LR
+    V["View trên máy trạm"] --> CC["Controller phía Client"]
+    CC --> SC["SocketClient"]
+    SC <-->|"TCP · JSON UTF-8"| R["SocketServer và Router"]
+    R --> CS["Controller phía Server"]
+    CS --> M["Model nghiệp vụ"]
+    M --> DB[("PostgreSQL")]
+    M --> FS["Ảnh, trạng thái và nhật ký"]
 ```
 
-### Theo dõi một yêu cầu từ giao diện đến cơ sở dữ liệu
+### Giao thức mạng
 
-Ví dụ trong module của Long, cư dân nhập biển số rồi bấm **Tra cứu**.
+Mỗi bản tin gồm **4 byte đầu ghi độ dài nội dung theo big-endian**, tiếp theo là JSON mã hóa UTF-8. Bên nhận đọc đủ số byte trước khi giải mã. Cách đóng gói này cho phép truyền cả yêu cầu ngắn và bản tin chứa ảnh Base64 trên cùng luồng TCP. [Định dạng bản tin](modules/core_network/shared/protocol.py)
 
-| Bước | Điều xảy ra | Mã nguồn |
+| Loại bản tin | Hướng truyền | Cách sử dụng |
 | --- | --- | --- |
-| 1. View | Đọc từ khóa và phát tín hiệu `lookup_requested`. | [vehicle_lookup_view.py](modules/vehicle_slots/client/views/vehicle_lookup_view.py) |
-| 2. Controller phía Client | Nhận tín hiệu, gửi action `vehicle.resident_lookup` qua kết nối TCP đang đăng nhập. | [vehicle_lookup.py](modules/vehicle_slots/client/controllers/vehicle_lookup.py) |
-| 3. Router và Controller phía Server | Router kiểm tra quyền cư dân. Controller chuẩn hóa từ khóa rồi chuyển phiên đăng nhập và từ khóa cho Model. | [router.py](modules/core_network/server/network/router.py) · [Controller xe](modules/vehicle_slots/server/controllers/vehicle.py) |
-| 4. Model và phản hồi | Model truy vấn xe thuộc cư dân trong phiên. Server trả kết quả theo `request_id` để Client cập nhật View. | [Model xe](modules/vehicle_slots/server/models/vehicle.py) |
+| `REQUEST` | Client → Server | Mang `request_id`, tên `action` và `payload`. Router kiểm tra phiên đăng nhập và quyền thực hiện action. |
+| `RESPONSE` | Server → Client | Dùng cùng `request_id` để Client ghép phản hồi với yêu cầu đang chờ. Trường `ok` cho biết thành công hay thất bại, kèm dữ liệu hoặc lỗi. |
+| `PUSH` | Server → Client | Mang tên sự kiện và dữ liệu. Bốn sự kiện gồm thông báo thường, cảnh báo khẩn, thay đổi trạng thái bãi và thu hồi phiên. |
 
-Bản tin TCP gồm phần đầu 4 byte chỉ độ dài và phần nội dung JSON UTF-8. Ngoài cơ chế yêu cầu–phản hồi, Server có thể chủ động gửi sự kiện như cảnh báo khẩn hoặc thu hồi phiên qua cùng kết nối. [Giao thức TCP](modules/core_network/shared/protocol.py)
+### Một luồng MVC trong mã nguồn
+
+Khi cư dân bấm **Tra cứu xe**, từ khóa tìm kiếm do Client cung cấp, còn danh tính cư dân được Server xác định từ phiên đã đăng nhập.
+
+1. **View** đọc ô tìm kiếm rồi phát tín hiệu `lookup_requested`. [vehicle_lookup_view.py](modules/vehicle_slots/client/views/vehicle_lookup_view.py)
+2. **Controller phía Client** nhận từ khóa, gửi action `vehicle.resident_lookup` qua socket và chờ phản hồi. [vehicle_lookup.py](modules/vehicle_slots/client/controllers/vehicle_lookup.py)
+3. **Router** kiểm tra quyền. **Controller phía Server** chuẩn hóa từ khóa và chuyển phiên cùng từ khóa cho Model. [Router](modules/core_network/server/network/router.py) · [VehicleController](modules/vehicle_slots/server/controllers/vehicle.py)
+4. **Model** tìm các phương tiện thuộc cư dân trong phiên và lấy thông tin vị trí, lịch sử tương ứng. Server gửi kết quả về qua TCP. Controller phía Client chuyển dữ liệu cho View hiển thị. [VehicleModel](modules/vehicle_slots/server/models/vehicle.py)
+
+## Chức năng và quyền sử dụng
+
+| Vai trò | Chức năng trên máy trạm | Ví dụ nghiệm thu |
+| --- | --- | --- |
+| **Cư dân** | Quản lý xe và ảnh cà vẹt, xin thêm chỗ, tra cứu phương tiện của mình, nhận thông báo, xem và thanh toán hóa đơn tháng. | Đăng nhập bằng hai tài khoản cư dân và tìm cùng một biển số để kiểm tra phạm vi dữ liệu của mỗi người. |
+| **Nhân viên** | Nhận diện biển số, xác nhận lượt vào/ra, thu phí xe vãng lai, tra cứu phương tiện, xem doanh thu ca và xác nhận cảnh báo. | Cho xe vào một lần, kiểm tra yêu cầu vào trùng, sau đó đối chiếu ảnh lúc vào khi xe ra. |
+| **Quản lý** | Duyệt hồ sơ xe, phân ô, quản lý nhân sự và hạ tầng, điều chỉnh bảng giá, theo dõi công nợ, thống kê và phát thông báo. | Duyệt hồ sơ do cư dân gửi, chọn ô phù hợp rồi kiểm tra kết quả bằng tài khoản cư dân. |
+| **Admin** | Giám sát tài khoản, phiên TCP, nhật ký, dashboard và các báo cáo ở chế độ chỉ đọc. | Mở hai Client, xem danh sách phiên. Router chặn action thay đổi dữ liệu của Admin. |
+
+## Cơ sở dữ liệu và lưu trữ
+
+PostgreSQL quản lý **18 bảng**. Quan hệ giữa các nhóm dữ liệu dưới đây giải thích vì sao một lượt gửi xe có thể liên quan đến nhiều module. [Schema PostgreSQL](modules/auth_infra_billing/database/schema.sql)
+
+| Nhóm | Bảng | Mục đích |
+| --- | --- | --- |
+| Tài khoản và con người | `tai_khoan`, `can_ho`, `cu_dan`, `nhan_vien` | Liên kết tài khoản với vai trò, cư dân, căn hộ hoặc nhân viên thực hiện thao tác. |
+| Hạ tầng và phân bổ | `loai_phuong_tien`, `khu_vuc`, `vi_tri_do`, `phan_bo_cho_do` | Mô tả loại xe, sức chứa, ô đỗ và quyền sử dụng chỗ. |
+| Xe và yêu cầu của cư dân | `phuong_tien`, `yeu_cau_dang_ky_xe`, `yeu_cau_mua_them_cho`, `quan_ly_phuong_tien_ra_vao` | Theo dõi hồ sơ xe, yêu cầu chờ duyệt và tình trạng xe trong bãi. |
+| Giá, phí và thanh toán | `bang_gia`, `bao_cao_luot_va_thu_phi`, `hoa_don_thang`, `giao_dich_thanh_toan` | Tính phí, đối chiếu tiền thu theo lượt hoặc theo tháng và ghi giao dịch. |
+| Thông báo | `thong_bao`, `nguoi_nhan_thong_bao` | Lưu nội dung, danh sách người nhận và trạng thái tiếp nhận của từng tài khoản. |
+
+Thư mục `storage/` trên Server chứa dữ liệu phát sinh ngoài PostgreSQL. `uploads/cavet/` giữ ảnh giấy đăng ký xe, `uploads/gates_in/` và `uploads/gates_out/` giữ ảnh đối chiếu tại cổng. `state/` lưu trạng thái như các lượt vãng lai đang mở. `logs/` chứa nhật ký JSONL theo ngày về đăng nhập, thao tác, lỗi và lịch sử bãi. Khi chuyển máy Server, cần mang theo cả database lẫn thư mục `storage/` để tra cứu lại được ảnh và trạng thái cũ.
 
 ## Cài đặt trên Windows
 
-Từ thư mục gốc của repository, mở PowerShell. Dự án đã được kiểm thử với Python 3.13 và PostgreSQL 18.
+### 1. Chuẩn bị môi trường Python
+
+Máy Client cần môi trường Python và giao diện desktop. Máy Server cần kết nối tới dịch vụ PostgreSQL. Phiên bản nhóm đã dùng để nghiệm thu là **Python 3.13 và PostgreSQL 18**. Từ thư mục gốc repository, mở PowerShell và chạy:
 
 ```powershell
 python -m venv .venv
@@ -94,9 +332,21 @@ python -m pip install -r requirements.txt
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Trên máy Server, điền `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` và `DB_PASSWORD` trong `.env`. Để dùng chức năng quên mật khẩu qua email, cấu hình các biến `SMTP_*` trên Server. Để dùng nhận diện qua Gemini, cấu hình `GEMINI_API_KEY` trên máy chạy camera. Module OCR cũng có luồng nhận diện cục bộ. [Cấu hình mẫu](.env.example)
+### 2. Cấu hình môi trường
 
-**Khởi tạo lần đầu cho database mới.** Với PostgreSQL cục bộ, user `postgres` và database tên `smart_parking`, chạy các lệnh sau trên máy Server có công cụ dòng lệnh PostgreSQL. Nếu database đã có dữ liệu của nhóm, dùng cấu hình trỏ tới database đó.
+| Máy | Biến trong `.env` | Giá trị cần chuẩn bị |
+| --- | --- | --- |
+| Server | `SERVER_HOST`, `SERVER_PORT` | Địa chỉ lắng nghe và cổng TCP. Mẫu cấu hình dùng `0.0.0.0` và `5555`. |
+| Server | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Địa chỉ PostgreSQL, tên database và tài khoản có quyền trên database đó. |
+| Server gửi email | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_APP_PASSWORD` | Thông tin dịch vụ gửi OTP cho luồng khôi phục mật khẩu. |
+| Client | `CLIENT_CONNECT_HOST`, `SERVER_PORT` | Địa chỉ máy Server và cổng kết nối. Người dùng có thể chỉnh host/port trên màn hình đăng nhập. |
+| Client tại cổng | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL` | Cấu hình nhận diện qua Gemini. Luồng nhận diện cục bộ dùng OpenCV và EasyOCR, có hỗ trợ model YOLO khi có trọng số tương ứng. |
+
+Dùng `.env.example` làm mẫu để tạo `.env` riêng trên từng máy. Khóa API, mật khẩu PostgreSQL và mật khẩu ứng dụng SMTP thuộc cấu hình cục bộ. [Cấu hình mẫu](.env.example) · [Bộ nhận diện biển số](modules/gate_ai_ocr/client/ai/plate_recognizer.py)
+
+### 3. Khởi tạo database và tài khoản demo
+
+Trên máy có công cụ dòng lệnh PostgreSQL, các lệnh dưới đây tạo **database demo mới** với tên `smart_parking`, dựng bảng rồi nạp dữ liệu. Với database nhóm đang sử dụng, cấu hình `.env` trỏ tới database hiện có.
 
 ```powershell
 createdb -U postgres smart_parking
@@ -104,33 +354,63 @@ psql -v ON_ERROR_STOP=1 -U postgres -d smart_parking -f modules/auth_infra_billi
 psql -v ON_ERROR_STOP=1 -U postgres -d smart_parking -f modules/auth_infra_billing/database/seed_data.sql
 ```
 
-Bộ dữ liệu demo tạo các tài khoản `quanly01`, `nhanvien01`, `cudan_a101`, `cudan_b202` và `admin01`, cùng mật khẩu mẫu `123456`. [Dữ liệu mẫu](modules/auth_infra_billing/database/seed_data.sql)
+| Vai trò | Tài khoản trong bộ dữ liệu demo |
+| --- | --- |
+| Quản lý | `quanly01` |
+| Nhân viên | `nhanvien01` |
+| Cư dân | `cudan_a101`, `cudan_b202` |
+| Admin | `admin01` |
+
+Mật khẩu của các tài khoản mẫu là `123456`. Bộ dữ liệu cũng tạo khu vực, vị trí đỗ và xe cư dân để nhóm có thể bắt đầu tra cứu sau khi đăng nhập. [Dữ liệu mẫu](modules/auth_infra_billing/database/seed_data.sql)
 
 ## Chạy Client và Server
 
-| Terminal | Lệnh từ gốc repository | Cách kết nối |
+**Terminal trên máy Server** — kích hoạt môi trường Python, sau đó khởi động máy chủ:
+
+```powershell
+python -m server.main
+```
+
+**Terminal trên mỗi máy Client** — kích hoạt môi trường Python của máy đó, sau đó mở giao diện:
+
+```powershell
+python -m client.main
+```
+
+Khi chạy trên một máy, nhập `127.0.0.1` và cổng Server ở màn hình đăng nhập. Khi chạy trên hai máy cùng LAN, dùng `ipconfig` trên máy Server để tìm IPv4 của card mạng đang dùng rồi nhập IPv4 đó trên Client. Nếu Server dùng cổng khác `5555`, chọn cùng cổng trên mọi máy trạm.
+
+### Kịch bản trình bày cho năm thành viên
+
+| Thành viên | Thao tác demo | Kết quả quan sát |
 | --- | --- | --- |
-| Máy Server | `python -m server.main` | Khởi động trước. Cấu hình mẫu lắng nghe trên `0.0.0.0:5555`. |
-| Máy Client | `python -m client.main` | Tại màn hình đăng nhập, chọn host và port của Server rồi kết nối. Chạy cùng máy dùng `127.0.0.1:5555`. |
-
-Khi demo trên **hai máy cùng mạng LAN**, kích hoạt môi trường Python ở mỗi máy. Trên máy Server chạy `ipconfig` để xem IPv4 của card mạng đang dùng. Nhập **IPv4 của máy Server** vào ô host trên Client cùng với port đã cấu hình. Nếu Client không kết nối được, kiểm tra Server đang chạy và tường lửa máy Server cho phép kết nối TCP đến cổng đó từ mạng LAN.
-
-Để trình bày tính chất mạng, mở hai Client, đăng nhập một tài khoản quản lý và một tài khoản nhân viên. Phát cảnh báo khẩn từ máy quản lý, quan sát máy nhân viên nhận thông báo rồi gửi xác nhận. Để nghiệm thu phần cổng, dùng webcam trên máy của nhân viên và kiểm tra ảnh biển số ở cả lượt vào lẫn lượt ra.
+| Biên | Mở hai Client, đăng nhập và dùng tài khoản Admin xem danh sách phiên. | Mỗi kết nối có thông tin phiên riêng trên Server. |
+| Hậu | Đăng nhập bằng tài khoản cư dân, mở hóa đơn tháng đã sinh rồi thực hiện luồng thanh toán QR mô phỏng. | Hóa đơn cập nhật trạng thái và có giao dịch tương ứng. |
+| Minh | Từ Client quản lý phát cảnh báo khẩn. Trên Client nhân viên, mở thông báo và xác nhận. | Server chủ động đẩy cảnh báo và ghi nhận xác nhận của người nhận. |
+| Long | Cư dân gửi hồ sơ xe. Quản lý duyệt và gán ô. Cư dân tra cứu lại biển số. | Hồ sơ đã duyệt hiển thị đúng xe và vị trí của cư dân. |
+| Ny | Dùng webcam ở máy trực cổng để đọc biển số, xác nhận xe vào rồi kiểm tra xe ở cổng ra. | Hiển thị ảnh lúc vào, đối chiếu biển số và ghi nhận lượt ra cùng khoản phí nếu có. |
 
 ## Kiểm tra
 
-Chạy bộ test của dự án, hoặc chọn riêng module đang trình bày.
-
-```powershell
-python -m pytest -q
-python -m pytest -q modules/vehicle_slots/tests
-```
-
-Để chạy cả bài nghiệm thu sáu luồng qua TCP và PostgreSQL thật, sử dụng tài khoản PostgreSQL có quyền tạo database và bật tùy chọn sau. Bài test tạo database có tên riêng và thư mục lưu trữ tạm, rồi dọn database kiểm thử khi kết thúc.
+| Phạm vi | Lệnh | Nội dung kiểm tra |
+| --- | --- | --- |
+| Bộ test mặc định | `python -m pytest -q` | Test của năm module, Controller tra cứu và hợp đồng TCP. Bài cần database PostgreSQL riêng được bỏ qua khi chưa bật tùy chọn. |
+| Một module | `python -m pytest -q modules/vehicle_slots/tests` | Chạy riêng test đăng ký, duyệt xe, phân bổ chỗ và tra cứu. Thay tên module để kiểm tra phần của thành viên khác. |
+| Client–Server với PostgreSQL | Lệnh PowerShell bên dưới | Chạy cả 36 trường hợp, gồm sáu luồng nghiệp vụ qua TCP, bốn vai trò, thu hồi phiên và đọc lại ảnh sau khi Server khởi động lại. |
 
 ```powershell
 $env:SMART_PARKING_TEST_POSTGRES = "1"
 python -m pytest -q
 ```
 
-Bộ test gồm 33 trường hợp hồi quy và ba bài kiểm tra bổ sung cho Controller tra cứu, hợp đồng TCP và các luồng PostgreSQL. Bài PostgreSQL chạy khi bật tùy chọn trên. Phần webcam vật lý được nghiệm thu riêng trên máy demo. [Kết quả và danh sách kiểm thử](docs/mvc-verification.md)
+Bài tích hợp cần tài khoản PostgreSQL có quyền tạo database. Nó tạo database có tên riêng, chạy ứng dụng với vùng lưu trữ tạm rồi dọn database thử nghiệm. Mốc nghiệm thu bản MVC ghi nhận **36/36 test đạt**, với hợp đồng **92 action và 4 sự kiện push**. Việc kiểm chứng trên hai máy LAN và nhận diện qua webcam vật lý là phần thực hành trên máy demo. [Biên bản nghiệm thu](docs/mvc-verification.md) · [Bài test PostgreSQL](tests/integration/test_postgres_workflows.py) · [Hợp đồng TCP](tests/integration/tcp_contract.json)
+
+### Xử lý sự cố khi chạy demo
+
+| Hiện tượng | Kiểm tra |
+| --- | --- |
+| Client trên máy khác báo mất kết nối | Kiểm tra Server đã lắng nghe, host trên Client là IPv4 LAN của máy Server và hai bên dùng cùng port. Từ máy Client chạy `Test-NetConnection <IP-Server> -Port 5555` rồi kiểm tra tường lửa nếu phép thử TCP thất bại. |
+| Kết nối TCP được nhưng đăng nhập mẫu thất bại | Đối chiếu `DB_NAME`, tài khoản PostgreSQL và database đã nạp `seed_data.sql`. Xem nhật ký đăng nhập và lỗi trong `storage/logs/`. |
+| Lịch sử xe còn nhưng thiếu ảnh | Kiểm tra các tệp trong `storage/uploads/` ở máy Server, đặc biệt sau khi phục hồi database hoặc chuyển máy. |
+| Cổng không hiển thị khung hình | Kiểm tra webcam trên máy **Client trực cổng**, quyền dùng camera của Windows và ứng dụng khác đang giữ thiết bị. Sau khi thấy hình, thử nhận diện rồi đối chiếu biển số trước khi xác nhận. |
+
+Các kế hoạch triển khai ban đầu của từng thành viên nằm trong [docs/plans](docs/plans/README.md). Quy ước widget, màu sắc và kiểu chữ của ứng dụng được mô tả trong [hệ thống thiết kế](DESIGN_SYSTEM.md).
