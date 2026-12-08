@@ -223,12 +223,14 @@ smart_parking/
 ├── server/
 │   ├── __init__.py
 │   ├── config.py                             # Đọc cấu hình và định vị storage
-│   └── main.py                               # Điểm khởi động Server và đăng ký route
+│   ├── main.py                               # Điểm khởi động Server và đăng ký route
+│   └── window.py                             # Theo dõi và xuất nhật ký Server
 ├── tests/
 │   ├── integration/                          # Kiểm thử TCP và PostgreSQL giữa các module
 │   │   ├── tcp_contract.json
 │   │   ├── test_mvc_contract.py
-│   │   └── test_postgres_workflows.py
+│   │   ├── test_postgres_workflows.py
+│   │   └── test_server_monitor.py
 │   └── __init__.py
 ├── storage/                                  # Dữ liệu được tạo khi ứng dụng chạy
 │   ├── logs/
@@ -317,7 +319,7 @@ PostgreSQL quản lý **18 bảng**. Quan hệ giữa các nhóm dữ liệu dư
 | Giá, phí và thanh toán | `bang_gia`, `bao_cao_luot_va_thu_phi`, `hoa_don_thang`, `giao_dich_thanh_toan` | Tính phí, đối chiếu tiền thu theo lượt hoặc theo tháng và ghi giao dịch. |
 | Thông báo | `thong_bao`, `nguoi_nhan_thong_bao` | Lưu nội dung, danh sách người nhận và trạng thái tiếp nhận của từng tài khoản. |
 
-Thư mục `storage/` trên Server chứa dữ liệu phát sinh ngoài PostgreSQL. `uploads/cavet/` giữ ảnh giấy đăng ký xe, `uploads/gates_in/` và `uploads/gates_out/` giữ ảnh đối chiếu tại cổng. `state/` lưu trạng thái như các lượt vãng lai đang mở. `logs/` chứa nhật ký JSONL theo ngày về đăng nhập, thao tác, lỗi và lịch sử bãi. Khi chuyển máy Server, cần mang theo cả database lẫn thư mục `storage/` để tra cứu lại được ảnh và trạng thái cũ.
+Thư mục `storage/` trên Server chứa dữ liệu phát sinh ngoài PostgreSQL. `uploads/cavet/` giữ ảnh giấy đăng ký xe, `uploads/gates_in/` và `uploads/gates_out/` giữ ảnh đối chiếu tại cổng. `state/` lưu trạng thái như các lượt vãng lai đang mở. `logs/` chứa nhật ký JSONL theo ngày về kết nối và yêu cầu TCP, đăng nhập, thao tác, lỗi và lịch sử bãi. Khi chuyển máy Server, cần mang theo cả database lẫn thư mục `storage/` để tra cứu lại được ảnh và trạng thái cũ.
 
 ## Cài đặt trên Windows
 
@@ -339,7 +341,7 @@ if (!(Test-Path .env)) { Copy-Item .env.example .env }
 | Server | `SERVER_HOST`, `SERVER_PORT` | Địa chỉ lắng nghe và cổng TCP. Mẫu cấu hình dùng `0.0.0.0` và `5555`. |
 | Server | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Địa chỉ PostgreSQL, tên database và tài khoản có quyền trên database đó. |
 | Server gửi email | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_APP_PASSWORD` | Thông tin dịch vụ gửi OTP cho luồng khôi phục mật khẩu. |
-| Client | `CLIENT_CONNECT_HOST`, `SERVER_PORT` | Địa chỉ máy Server và cổng kết nối. Người dùng có thể chỉnh host/port trên màn hình đăng nhập. |
+| Client | `CLIENT_CONNECT_HOST`, `SERVER_PORT` | Địa chỉ máy Server và cổng kết nối lấy từ cấu hình. |
 | Client tại cổng | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL` | Cấu hình nhận diện qua Gemini. Luồng nhận diện cục bộ dùng OpenCV và EasyOCR, có hỗ trợ model YOLO khi có trọng số tương ứng. |
 
 Dùng `.env.example` làm mẫu để tạo `.env` riêng trên từng máy. Khóa API, mật khẩu PostgreSQL và mật khẩu ứng dụng SMTP thuộc cấu hình cục bộ. [Cấu hình mẫu](.env.example) · [Bộ nhận diện biển số](modules/gate_ai_ocr/client/ai/plate_recognizer.py)
@@ -365,11 +367,17 @@ Mật khẩu của các tài khoản mẫu là `123456`. Bộ dữ liệu cũng 
 
 ## Chạy Client và Server
 
-**Terminal trên máy Server** — kích hoạt môi trường Python, sau đó khởi động máy chủ:
+Trên Windows, nhấn đúp [Server GUI.vbs](<Server GUI.vbs>) để mở cửa sổ máy chủ, rồi nhấn đúp [Client GUI.vbs](<Client GUI.vbs>) để mở màn hình đăng nhập. Hai tệp dùng `pythonw.exe` trong `.venv` và chỉ hiển thị giao diện ứng dụng. Khi cần xem lỗi khởi động trong terminal, dùng [Server.bat](Server.bat) hoặc [Client.bat](Client.bat).
+
+**Terminal trên máy Server** — kích hoạt môi trường Python, sau đó khởi động máy chủ và mở cửa sổ theo dõi:
 
 ```powershell
 python -m server.main
 ```
+
+Cửa sổ Server hiển thị số Client đã đăng nhập và nhật ký của phiên chạy theo thời gian thực. Mỗi lần đăng nhập hoặc đăng xuất có một bản ghi với tên tài khoản, vai trò và kết quả. Chọn một dòng để xem gói Client gửi và phản hồi Server. Nút **Xuất nhật ký TXT** xuất toàn bộ nhật ký trong `storage/logs/` thành văn bản UTF-8. Mỗi lượt TCP có socket Client, mã yêu cầu, thời gian của ba bước **Nhận gói → Xử lý → Phản hồi**, nội dung gửi và nhận, định dạng và dung lượng tệp đính kèm. Các sự kiện hệ thống và nghiệp vụ nằm ở phần cuối. Bản xem trước của gói TCP che mật khẩu, OTP, token và dữ liệu Base64, đồng thời rút gọn dữ liệu lớn.
+
+Bấm **Dừng Server** để ngắt kết nối các Client và xem dòng **Server đã tắt** ngay trên cửa sổ. Đóng cửa sổ cũng dừng máy chủ và lưu bản ghi này. Nếu cổng đang được sử dụng, dừng phiên Server cũ rồi mở lại. Dùng `python -m server.main --headless` khi cần chạy trong terminal.
 
 **Terminal trên mỗi máy Client** — kích hoạt môi trường Python của máy đó, sau đó mở giao diện:
 
@@ -377,7 +385,9 @@ python -m server.main
 python -m client.main
 ```
 
-Khi chạy trên một máy, nhập `127.0.0.1` và cổng Server ở màn hình đăng nhập. Khi chạy trên hai máy cùng LAN, dùng `ipconfig` trên máy Server để tìm IPv4 của card mạng đang dùng rồi nhập IPv4 đó trên Client. Nếu Server dùng cổng khác `5555`, chọn cùng cổng trên mọi máy trạm.
+Khi chạy trên một máy, Client mặc định dùng `127.0.0.1:5555`. Khi chạy trên hai máy cùng LAN, dùng `ipconfig` trên máy Server để tìm IPv4 của card mạng đang dùng rồi đặt địa chỉ đó vào `CLIENT_CONNECT_HOST` trong tệp `.env` của Client. Nếu Server dùng cổng khác `5555`, đặt `SERVER_PORT` tương ứng trong cùng tệp cấu hình.
+
+Client mở ở trạng thái **Chưa kết nối Server**. Nút **Đăng nhập** kết nối tới địa chỉ đã nhập để xác thực tài khoản. Phiên đã đăng nhập được giữ khi người dùng để màn hình yên. **Đăng xuất** kết thúc phiên, đóng kết nối và đưa Client về màn hình đăng nhập.
 
 ### Kịch bản trình bày cho năm thành viên
 
@@ -395,7 +405,7 @@ Khi chạy trên một máy, nhập `127.0.0.1` và cổng Server ở màn hình
 | --- | --- | --- |
 | Bộ test mặc định | `python -m pytest -q` | Test của năm module, Controller tra cứu và hợp đồng TCP. Bài cần database PostgreSQL riêng được bỏ qua khi chưa bật tùy chọn. |
 | Một module | `python -m pytest -q modules/vehicle_slots/tests` | Chạy riêng test đăng ký, duyệt xe, phân bổ chỗ và tra cứu. Thay tên module để kiểm tra phần của thành viên khác. |
-| Client–Server với PostgreSQL | Lệnh PowerShell bên dưới | Chạy cả 36 trường hợp, gồm sáu luồng nghiệp vụ qua TCP, bốn vai trò, thu hồi phiên và đọc lại ảnh sau khi Server khởi động lại. |
+| Client–Server với PostgreSQL | Lệnh PowerShell bên dưới | Chạy toàn bộ bộ test, gồm sáu luồng nghiệp vụ qua TCP, bốn vai trò, thu hồi phiên và đọc lại ảnh sau khi Server khởi động lại. |
 
 ```powershell
 $env:SMART_PARKING_TEST_POSTGRES = "1"
