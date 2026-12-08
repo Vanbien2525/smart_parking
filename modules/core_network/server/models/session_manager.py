@@ -1,4 +1,4 @@
-"""Quản lý toàn bộ phiên kết nối TCP Socket trên RAM, Heartbeat Reaper và Server Push."""
+"""Quản lý phiên kết nối TCP Socket trên RAM và Server Push."""
 
 import socket
 import threading
@@ -8,9 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from modules.core_network.server.services.file_logger import FileLogger
-from modules.core_network.shared.constants import ConnectionStatus, LogLevels
-from modules.core_network.shared.protocol import PushEvents, make_push, send_frame
+from modules.core_network.shared.constants import ConnectionStatus, Roles
+from modules.core_network.shared.protocol import PushEvents, encode_frame, make_push
 
 
 @dataclass
@@ -30,15 +29,20 @@ class ClientSession:
     ma_nhan_vien: Optional[int] = None
     ma_can_ho: Optional[str] = None
     connected_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    connected_at_mono: float = field(default_factory=time.monotonic, init=False)
     last_heartbeat: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     last_heartbeat_mono: float = field(default_factory=time.monotonic)
     trang_thai_ket_noi: str = ConnectionStatus.ONLINE.value
+    ma_lich_ca: Optional[int] = None
 
     def send_message(self, message: Dict[str, Any]) -> bool:
         """Gửi gói tin thread-safe qua socket của phiên; trả về False nếu lỗi đường truyền."""
+        return self.send_encoded_frame(encode_frame(message))
+
+    def send_encoded_frame(self, frame: bytes) -> bool:
         with self.send_lock:
             try:
-                send_frame(self.sock, message)
+                self.sock.sendall(frame)
                 return True
             except OSError:
                 return False
@@ -56,7 +60,7 @@ class ClientSession:
 
     def to_public_dict(self) -> Dict[str, Any]:
         """Xuất thông tin phiên an toàn phục vụ Admin (4.3.1, 4.3.2)."""
-        idle_seconds = max(0, int(time.monotonic() - self.last_heartbeat_mono))
+        now_mono = time.monotonic()
         return {
             "session_id": self.session_id,
             "ip_address": self.ip_address,
@@ -70,28 +74,19 @@ class ClientSession:
             "ma_nhan_vien": self.ma_nhan_vien,
             "ma_can_ho": self.ma_can_ho,
             "connected_at": self.connected_at,
+            "duration_seconds": max(0, int(now_mono - self.connected_at_mono)),
             "last_heartbeat": self.last_heartbeat,
-            "idle_seconds": idle_seconds,
+            "idle_seconds": max(0, int(now_mono - self.last_heartbeat_mono)),
             "trang_thai_ket_noi": self.trang_thai_ket_noi,
         }
 
 
 class SessionManager:
-    """Quản lý tập trung toàn bộ ClientSession trên RAM, Server Push và dọn phiên timeout."""
+    """Quản lý tập trung các phiên TCP đang mở và gửi Server Push."""
 
-    def __init__(
-        self,
-        file_logger: Optional[FileLogger] = None,
-        heartbeat_timeout: int = 45,
-        reap_interval: int = 10,
-    ) -> None:
+    def __init__(self) -> None:
         self._sessions: Dict[str, ClientSession] = {}
         self._lock = threading.RLock()
-        self._file_logger = file_logger
-        self.heartbeat_timeout = heartbeat_timeout
-        self.reap_interval = reap_interval
-        self._stop_event = threading.Event()
-        self._reaper_thread: Optional[threading.Thread] = None
 
     def register_connection(self, sock: socket.socket, addr: Tuple[str, int]) -> ClientSession:
         """Đăng ký một kết nối TCP mới vào RAM."""
@@ -120,13 +115,14 @@ class SessionManager:
             session.ma_cu_dan = account_dict.get("ma_cu_dan")
             session.ma_nhan_vien = account_dict.get("ma_nhan_vien")
             session.ma_can_ho = account_dict.get("ma_can_ho")
+            session.ma_lich_ca = account_dict.get("ma_lich_ca")
             session.last_heartbeat = datetime.now().isoformat(timespec="seconds")
             session.last_heartbeat_mono = time.monotonic()
             session.trang_thai_ket_noi = ConnectionStatus.ONLINE.value
             return session
 
     def clear_authenticated_user(self, session_id: str) -> Optional[ClientSession]:
-        """Gỡ thông tin người dùng khi đăng xuất nhưng vẫn giữ kết nối TCP."""
+        """Gỡ thông tin người dùng trước khi kết thúc phiên đăng xuất."""
         with self._lock:
             session = self._sessions.get(session_id)
             if session is None:
@@ -138,10 +134,17 @@ class SessionManager:
             session.ma_cu_dan = None
             session.ma_nhan_vien = None
             session.ma_can_ho = None
+            session.ma_lich_ca = None
             return session
 
+    def update_account_name(self, account_id: int, name: str) -> None:
+        with self._lock:
+            for session in self._sessions.values():
+                if session.ma_tai_khoan == account_id:
+                    session.ho_ten = name
+
     def touch(self, session_id: str) -> None:
-        """Cập nhật thời điểm heartbeat mỗi khi nhận PING hoặc REQUEST."""
+        """Cập nhật thời điểm Client hoạt động gần nhất."""
         with self._lock:
             session = self._sessions.get(session_id)
             if session is not None:
@@ -157,6 +160,11 @@ class SessionManager:
         with self._lock:
             return self._sessions.get(session_id)
 
+    def session_details(self, session_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            session = self._sessions.get(session_id)
+            return session.to_public_dict() if session is not None else None
+
     def list_sessions(
         self,
         vai_tro: Optional[str] = None,
@@ -164,21 +172,19 @@ class SessionManager:
         authenticated_only: bool = False,
     ) -> List[Dict[str, Any]]:
         """Lấy danh sách phiên kết nối đang mở trên RAM (phục vụ Admin 4.3.1)."""
-        with self._lock:
-            snapshot = list(self._sessions.values())
-
         results: List[Dict[str, Any]] = []
         role_filter = (vai_tro or "").strip()
         user_filter = (ten_dang_nhap or "").strip().lower()
 
-        for sess in snapshot:
-            if authenticated_only and sess.ma_tai_khoan is None:
-                continue
-            if role_filter and (sess.vai_tro or "") != role_filter:
-                continue
-            if user_filter and user_filter not in (sess.ten_dang_nhap or "").lower():
-                continue
-            results.append(sess.to_public_dict())
+        with self._lock:
+            for sess in self._sessions.values():
+                if authenticated_only and sess.ma_tai_khoan is None:
+                    continue
+                if role_filter and (sess.vai_tro or "") != role_filter:
+                    continue
+                if user_filter and user_filter not in (sess.ten_dang_nhap or "").lower():
+                    continue
+                results.append(sess.to_public_dict())
 
         results.sort(key=lambda item: item["connected_at"], reverse=True)
         return results
@@ -212,13 +218,15 @@ class SessionManager:
         account_ids: Iterable[int],
         event: str,
         data: Optional[Dict[str, Any]] = None,
+        *,
+        exclude_session_id: Optional[str] = None,
     ) -> Dict[str, List[int]]:
         """Đẩy sự kiện PUSH tới danh sách ma_tai_khoan và báo cáo kết quả gửi."""
         target_ids = list(dict.fromkeys(int(uid) for uid in account_ids if uid is not None))
         with self._lock:
             sessions_by_user: Dict[int, List[ClientSession]] = {}
             for sess in self._sessions.values():
-                if sess.ma_tai_khoan is not None:
+                if sess.ma_tai_khoan is not None and sess.session_id != exclude_session_id:
                     sessions_by_user.setdefault(int(sess.ma_tai_khoan), []).append(sess)
 
         push_msg = make_push(event, data)
@@ -246,6 +254,9 @@ class SessionManager:
         roles: Iterable[str],
         event: str,
         data: Optional[Dict[str, Any]] = None,
+        *,
+        exclude_account: Optional[int] = None,
+        exclude_session_id: Optional[str] = None,
     ) -> Dict[str, List[int]]:
         """Đẩy sự kiện PUSH tới tất cả phiên đang online thuộc các vai trò chỉ định."""
         role_set = {str(r).strip() for r in roles if r}
@@ -255,70 +266,29 @@ class SessionManager:
             target_account_ids = [
                 int(sess.ma_tai_khoan)
                 for sess in self._sessions.values()
-                if sess.ma_tai_khoan is not None and (send_all or sess.vai_tro in role_set)
+                if sess.ma_tai_khoan is not None and sess.ma_tai_khoan != exclude_account
+                and sess.session_id != exclude_session_id
+                and (send_all or sess.vai_tro in role_set)
             ]
-        return self.push_to_users(target_account_ids, event, data)
+        return self.push_to_users(target_account_ids, event, data, exclude_session_id=exclude_session_id)
 
-    def reap_stale_sessions_once(self) -> List[str]:
-        """Quét và đóng các phiên quá hạn heartbeat (> heartbeat_timeout giây)."""
-        now_mono = time.monotonic()
-        stale: List[ClientSession] = []
-        with self._lock:
-            for sess in list(self._sessions.values()):
-                if now_mono - sess.last_heartbeat_mono > self.heartbeat_timeout:
-                    self._sessions.pop(sess.session_id, None)
-                    sess.trang_thai_ket_noi = ConnectionStatus.TIMEOUT.value
-                    stale.append(sess)
-
-        removed_ids: List[str] = []
-        for sess in stale:
-            sess.close_socket()
-            removed_ids.append(sess.session_id)
-            if self._file_logger is not None:
-                self._file_logger.log_error(
-                    noi_dung=f"Ngắt kết nối phiên quá hạn heartbeat: {sess.ip_address}:{sess.port}",
-                    muc_do=LogLevels.WARN,
-                    nguon="session_manager",
-                    ma_loi="PING_TIMEOUT",
-                    chi_tiet={
-                        "session_id": sess.session_id,
-                        "ma_tai_khoan": sess.ma_tai_khoan,
-                        "ten_dang_nhap": sess.ten_dang_nhap,
-                        "last_heartbeat": sess.last_heartbeat,
-                    },
-                )
-        return removed_ids
-
-    def _reaper_loop(self) -> None:
-        while not self._stop_event.wait(timeout=self.reap_interval):
-            try:
-                self.reap_stale_sessions_once()
-            except Exception as exc:
-                if self._file_logger is not None:
-                    self._file_logger.log_error(
-                        noi_dung=f"Lỗi vòng quét phiên timeout: {exc}",
-                        muc_do=LogLevels.ERROR,
-                        nguon="session_manager",
-                        ma_loi="REAPER_ERROR",
-                    )
-
-    def start_reaper(self) -> None:
-        """Khởi chạy luồng nền dọn phiên mất kết nối đột ngột."""
-        if self._reaper_thread is not None and self._reaper_thread.is_alive():
+    def push_to_residents(self, event: str, data: Dict[str, Any], *, apartment=None, resident=None,
+                          exclude_resident=None) -> None:
+        """Đẩy cập nhật riêng đến cư dân liên quan."""
+        if apartment is None and resident is None:
             return
-        self._stop_event.clear()
-        self._reaper_thread = threading.Thread(
-            target=self._reaper_loop,
-            name="SessionReaperThread",
-            daemon=True,
-        )
-        self._reaper_thread.start()
+        with self._lock:
+            account_ids = [
+                sess.ma_tai_khoan for sess in self._sessions.values()
+                if sess.ma_tai_khoan is not None and sess.vai_tro == Roles.CU_DAN.value
+                and (exclude_resident is None or sess.ma_cu_dan != exclude_resident)
+                and ((apartment is not None and sess.ma_can_ho == apartment)
+                     or (resident is not None and sess.ma_cu_dan == resident))
+            ]
+        self.push_to_users(account_ids, event, data)
 
-    def stop_reaper(self) -> None:
-        """Dừng luồng nền dọn phiên và đóng toàn bộ socket hiện tại."""
-        self._stop_event.set()
-        if self._reaper_thread is not None and self._reaper_thread.is_alive():
-            self._reaper_thread.join(timeout=2.0)
+    def close_all_connections(self) -> None:
+        """Xóa các phiên và đóng socket khi Server dừng."""
         with self._lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()

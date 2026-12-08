@@ -1,0 +1,218 @@
+QLabel, QPushButton, QToolButton, QLineEdit, QComboBox, QAbstractItemView, QHeaderView {
+    font-family: "Times New Roman";
+    font-size: 15px;
+}
+
+QLabel {
+    color: #24392F;
+}
+
+QFrame#SectionCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QLabel.CardTitle, QLabel#RequestDetailTitle {
+    color: #1F6F54;
+    font-size: 17px;
+    font-weight: 700;
+}
+
+QLabel#RequestDetailTitle {
+    font-size: 21px;
+}
+
+QFrame#RequestFilters, QWidget#RequestRejectReason {
+    background-color: #F0F3EF;
+    border: 1px solid #D0DCD4;
+    border-radius: 9px;
+}
+
+QComboBox, QPushButton[variant="default"], QToolButton#RequestPhoto {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    color: #24392F;
+}
+
+QComboBox:focus, QPushButton[variant="default"]:hover, QToolButton#RequestPhoto:hover,
+QToolButton#RequestPhoto:focus {
+    border-color: #1F6F54;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #FCFBF8;
+    color: #24392F;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QPushButton#RequestSearch {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+}
+
+QWidget#RequestApproval QTableWidget {
+    background-color: transparent;
+    gridline-color: #E0E8E2;
+}
+
+QWidget#RequestApproval QTableWidget::item {
+    padding: 4px 8px;
+}
+
+QLabel#RequestStatusBadge {
+    background-color: #F0F3EF;
+    color: #465E52;
+    border-radius: 9px;
+    padding: 4px 9px;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+QLabel#RequestStatusBadge[variant="warning"] {
+    background-color: #F3E7CB;
+    color: #694515;
+}
+
+QLabel#RequestStatusBadge[variant="success"] {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+}
+
+QLabel#RequestStatusBadge[variant="danger"] {
+    background-color: #F4D8D4;
+    color: #842F2B;
+}
+
+QDialog#RequestDetail, QDialog#ApprovalSlotPicker, QDialog#ApprovalCavetDialog {
+    background-color: #F5F4F0;
+}
+
+QScrollArea#ApprovalCavetPreview {
+    background-color: #F0F3EF;
+    border: 1px solid #BECFC6;
+    border-radius: 10px;
+}
+
+QScrollArea#ApprovalSlotGrid {
+    background-color: transparent;
+    border: none;
+}
+
+QDialog#ApprovalSlotPicker QComboBox, QDialog#ApprovalCavetDialog QComboBox {
+    padding-right: 27px;
+}
+
+QDialog#ApprovalSlotPicker QComboBox::drop-down, QDialog#ApprovalCavetDialog QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 23px;
+    border: none;
+}
+
+QDialog#ApprovalSlotPicker QComboBox::down-arrow, QDialog#ApprovalCavetDialog QComboBox::down-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+    width: 12px;
+    height: 12px;
+}
+
+QLabel#ApprovalSelectedSlot {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-weight: 700;
+}
+
+QLabel#ApprovalSlotPlate {
+    background-color: #F5F4F0;
+    color: #24392F;
+    border: 1px solid #D9B061;
+    border-radius: 7px;
+    padding: 4px 10px;
+    font-weight: 700;
+}
+
+QDialog#ApprovalSlotPicker QPushButton[variant="success"] {
+    color: #F5F4F0;
+    background-color: #1F6F54;
+    border-color: #1F6F54;
+}
+
+QDialog#ApprovalSlotPicker QPushButton[variant="success"]:hover {
+    background-color: #185E46;
+}
+
+QDialog#ApprovalSlotPicker QPushButton[variant="success"]:disabled {
+    background-color: #E8EDE8;
+    color: #52685B;
+    border-color: #BECFC6;
+}
+
+QDialog#ApprovalSlotPicker QProgressBar {
+    background-color: #F0F3EF;
+    color: #24392F;
+    border: 1px solid #BECFC6;
+    border-radius: 6px;
+    text-align: center;
+    font-family: "Times New Roman";
+}
+
+QDialog#ApprovalSlotPicker QProgressBar::chunk {
+    background-color: #AEC4B8;
+    border-radius: 5px;
+}
+
+QScrollArea#RequestDetailScroll {
+    background-color: transparent;
+    border: none;
+}
+
+QLabel#RequestDetailMeta, QLabel#RequestFieldLabel {
+    color: #465E52;
+}
+
+QLabel#RequestFieldLabel {
+    font-weight: 700;
+}
+
+QToolButton#RequestPhoto {
+    padding: 8px;
+}
+
+QLabel#RequestRejectError {
+    color: #842F2B;
+}
+
+QDialog#RequestDetail QPushButton[variant="danger"] {
+    background-color: #F4D8D4;
+    color: #842F2B;
+    border: 1px solid #DDA49C;
+}
+
+QDialog#RequestDetail QPushButton[variant="danger"]:hover {
+    background-color: #ECC1BB;
+    border-color: #842F2B;
+}
+
+QPushButton#ApproveRequest {
+    background-color: #D9B061;
+    border: 1px solid #B58C45;
+    color: #302517;
+}
+
+QPushButton#ApproveRequest:hover {
+    background-color: #E4BF76;
+}
+
+QPushButton#ApproveRequest:pressed {
+    background-color: #CDA258;
+}
+
+QPushButton#ApproveRequest:focus {
+    border-color: #805619;
+}

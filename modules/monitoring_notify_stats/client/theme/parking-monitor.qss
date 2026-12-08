@@ -1,0 +1,234 @@
+QLabel, QComboBox, QComboBox QAbstractItemView, QPushButton, QToolButton {
+    font-family: "Times New Roman";
+    font-size: 15px;
+    color: #24392F;
+}
+
+QFrame#SectionCard, QFrame#StatCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QFrame#StatCard[monitorStat="free"] {
+    border-top-color: #1F6F54;
+}
+
+QFrame#StatCard[monitorStat="occupied"] {
+    border-top-color: #D9B061;
+}
+
+QLabel.CardTitle, QLabel#MonitorZoneName {
+    color: #1F6F54;
+    font-weight: 700;
+}
+
+QLabel.CardTitle {
+    font-size: 17px;
+}
+
+QLabel#MonitorStatTitle, QLabel#MonitorZoneFigures, QLabel#MonitorLegendLabel, QLabel.CardSubtitle {
+    color: #465E52;
+    font-size: 14px;
+}
+
+QLabel#MonitorStatValue, QLabel#MonitorSlotPlate {
+    font-size: 29px;
+    color: #1F6F54;
+    font-weight: 700;
+}
+
+QFrame#MonitorZone {
+    background-color: #F0F3EF;
+    border: 1px solid #D0DCD4;
+    border-radius: 9px;
+}
+
+QFrame#MonitorZone[selectedZone="true"] {
+    background-color: #D8E4DF;
+    border-color: #A8BFB2;
+    border-left: 3px solid #D9B061;
+}
+
+QComboBox {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+}
+
+QComboBox:focus {
+    border-color: #1F6F54;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #FCFBF8;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QDialog#MonitorSlotDetail {
+    background-color: #F5F4F0;
+}
+
+QLabel#MonitorSlotStatus {
+    background-color: #F0F3EF;
+    border-radius: 8px;
+    padding: 5px 9px;
+    font-weight: 700;
+}
+
+QLabel#MonitorSlotStatus[slotState="trong"] {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+}
+
+QLabel#MonitorSlotStatus[slotState="da_phan_cho"] {
+    background-color: #E5ECF5;
+    color: #335587;
+}
+
+QLabel#MonitorSlotStatus[slotState="dang_co_xe"] {
+    background-color: #F3E7CB;
+    color: #694515;
+}
+
+QLabel#MonitorSlotStatus[slotState="ngung_su_dung"] {
+    background-color: #F4D8D4;
+    color: #842F2B;
+}
+
+QWidget#ManagerParkingMonitor QTabBar, QWidget#ManagerParkingMonitor QLineEdit,
+QWidget#ManagerParkingMonitor QDateEdit, QWidget#ManagerParkingMonitor QSpinBox,
+QWidget#ManagerParkingMonitor QAbstractItemView, QWidget#ManagerParkingMonitor QHeaderView,
+QWidget#ManagerParkingMonitor QCalendarWidget, QWidget#ManagerParkingMonitor QTextEdit {
+    font-family: "Times New Roman";
+    font-size: 15px;
+    color: #24392F;
+}
+
+QTabWidget#ManagerMonitorTabs::pane {
+    background-color: transparent;
+    border: none;
+    padding: 0;
+}
+
+QTabWidget#ManagerMonitorTabs QTabBar::tab {
+    background-color: #F5F4F0;
+    color: #354C40;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    margin-right: 6px;
+    padding: 8px 13px;
+    font-weight: 700;
+}
+
+QTabWidget#ManagerMonitorTabs QTabBar::tab:hover {
+    background-color: #E8EDE8;
+}
+
+QTabWidget#ManagerMonitorTabs QTabBar::tab:selected {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+    border-bottom: 2px solid #D9B061;
+}
+
+QFrame#ManagerMonitorFilter {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-radius: 10px;
+}
+
+QFrame#StatCard[monitorStat="stopped"] {
+    border-top-color: #BF534B;
+}
+
+QFrame#StatCard[monitorStat="assigned"] {
+    border-top-color: #416AA6;
+}
+
+QProgressBar.MonitorCapacity {
+    background-color: #E0E8E2;
+    border: none;
+    border-radius: 3px;
+}
+
+QProgressBar.MonitorCapacity::chunk {
+    background-color: #1F6F54;
+    border-radius: 3px;
+}
+
+QProgressBar.MonitorCapacity[monitorStat="occupied"]::chunk {
+    background-color: #D9B061;
+}
+
+QProgressBar.MonitorCapacity[monitorStat="assigned"]::chunk {
+    background-color: #416AA6;
+}
+
+QProgressBar.MonitorCapacity[monitorStat="stopped"]::chunk {
+    background-color: #BF534B;
+}
+
+QWidget#ManagerParkingMonitor QTableWidget {
+    background-color: transparent;
+    border-color: #BECFC6;
+}
+
+QWidget#ManagerParkingMonitor QTableWidget::item {
+    padding: 4px 8px;
+}
+
+QWidget#ManagerParkingMonitor QDialog {
+    background-color: #F5F4F0;
+}
+
+QScrollArea#ParkingSlotDetailScroll {
+    background-color: transparent;
+    border: none;
+}
+
+QWidget#ManagerParkingMonitor QDateEdit, QWidget#ManagerParkingMonitor QSpinBox,
+QWidget#ManagerParkingMonitor QPushButton[variant="default"] {
+    background-color: #FCFBF8;
+    color: #24392F;
+    border: 1px solid #BECFC6;
+}
+
+QWidget#ManagerParkingMonitor QPushButton[variant="default"]:hover {
+    background-color: #E8EDE8;
+    border-color: #1F6F54;
+}
+
+QWidget#ManagerParkingMonitor QPushButton[variant="success"] {
+    background-color: #1F6F54;
+    color: #F5F4F0;
+    border-color: #1F6F54;
+}
+
+QWidget#ManagerParkingMonitor QPushButton[variant="success"]:hover {
+    background-color: #185E46;
+}
+
+QWidget#ManagerParkingMonitor QPushButton[variant="danger"] {
+    background-color: #D9B061;
+    color: #302517;
+    border-color: #B58C45;
+}
+
+QWidget#ManagerParkingMonitor QPushButton[variant="danger"]:hover {
+    background-color: #E4BF76;
+}
+
+QWidget#ManagerParkingMonitor QPushButton[variant="danger"]:disabled,
+QWidget#ManagerParkingMonitor QPushButton[variant="success"]:disabled {
+    background-color: #EAEBE5;
+    color: #58685E;
+    border-color: #CDD6CB;
+}
+
+QLabel#MonitorHistoryPhoto {
+    background-color: #F0F3EF;
+    border: 1px dashed #A8BFB2;
+    border-radius: 8px;
+    color: #465E52;
+}

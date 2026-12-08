@@ -1,18 +1,18 @@
-"""Giao diện Tra cứu & Định vị Xe 2D/3D của Cư dân (3.4.1–3.4.4)."""
+"""Định vị phương tiện cư dân trên sơ đồ bãi xe."""
 
-from modules.vehicle_slots.client.controllers.vehicle_lookup import VehicleLookupController
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QScrollArea,
-    QSplitter,
-    QStackedWidget,
+    QScroller,
+    QHeaderView,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -20,25 +20,37 @@ from PySide6.QtWidgets import (
 )
 
 from modules.core_network.client.network.socket_client import SocketClient
-from modules.vehicle_slots.client.views.slot_picker_dialog import ZoomableCavetDialog
 from modules.monitoring_notify_stats.client.theme.components import (
     EmptyStateWidget,
-    ParkingGridWidget,
     PlateBadge,
     SectionCard,
     StatusBadge,
     set_button_variant,
     style_table,
 )
-from modules.monitoring_notify_stats.client.theme.parking_3d_widget import Parking3DSceneWidget
-from modules.monitoring_notify_stats.client.theme.tokens import Colors, Fonts
+from modules.monitoring_notify_stats.client.theme.role_shell import (
+    apply_resident_emerald_stylesheet, compact_resident_card, resident_scroll_layout,
+)
+from modules.vehicle_slots.client.controllers.vehicle_lookup import VehicleLookupController
+from modules.vehicle_slots.client.views.resident_garage_scene import STATUS, ResidentGarageScene
+
+
+_LOOKUP_QSS = Path(__file__).with_name("resident-lookup.qss")
+
+
+def _format_trip_time(value: Any, *, missing: str = "-") -> str:
+    if not value:
+        return missing
+    try:
+        return datetime.fromisoformat(str(value)).strftime("%H:%M:%S %d-%m-%Y")
+    except ValueError:
+        return str(value)
 
 
 class VehicleStatusCard(QFrame):
-    """Thẻ trạng thái phương tiện trực quan cho Cư dân (3.4.1–3.4.4)."""
+    """Thẻ trạng thái phương tiện trực quan cho Cư dân."""
 
     locate_requested = Signal(dict)
-    cavet_requested = Signal(dict)
 
     def __init__(
         self,
@@ -49,15 +61,8 @@ class VehicleStatusCard(QFrame):
         super().__init__(parent)
         self.vehicle = vehicle
         in_yard = bool(vehicle.get("dang_trong_bai"))
-        accent = Colors.SUCCESS if in_yard else Colors.BORDER_INPUT
-        bg = "#F8FAFC" if selected else Colors.BG_CARD
-        border_w = "2px" if selected else "1px"
-        border_col = Colors.ROYAL_BLUE if selected else Colors.BORDER
-
-        self.setStyleSheet(
-            f"QFrame {{ background-color: {bg}; border: {border_w} solid {border_col}; "
-            f"border-left: 4px solid {accent}; border-radius: 10px; }}"
-        )
+        self.setObjectName("VehicleLocationCard")
+        self.setProperty("vehicleSelected", selected)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -66,72 +71,71 @@ class VehicleStatusCard(QFrame):
         # Hàng 1: Biển số + Badge trong bãi / ngoài bãi + Badge đăng ký
         top = QHBoxLayout()
         top.setSpacing(8)
-        top.addWidget(PlateBadge(str(vehicle.get("bien_so_xe") or "---")))
-        top.addWidget(
-            StatusBadge(
-                "ĐANG ĐỖ TRONG BÃI" if in_yard else "ĐANG Ở NGOÀI BÃI",
-                "success" if in_yard else "neutral",
-            )
-        )
+        plate = PlateBadge(str(vehicle.get("bien_so_xe") or "---"))
+        plate.setObjectName("LocationPlate")
+        plate.setStyleSheet("")
+        top.addWidget(plate)
+        presence = StatusBadge("Trong bãi" if in_yard else "Ngoài bãi")
+        presence.setObjectName("VehiclePresence")
+        presence.setProperty("inGarage", in_yard)
+        presence.setStyleSheet("")
+        top.addWidget(presence)
 
-        reg_st = str(vehicle.get("trang_thai_xe") or "")
-        reg_lbl, reg_var = {
-            "dang_hoat_dong": ("Đang hoạt động", "primary"),
-            "cho_duyet": ("Chờ duyệt", "warning"),
-            "ngung_hoat_dong": ("Ngừng hoạt động", "neutral"),
-            "ngung_hieu_luc": ("Hết hiệu lực", "danger"),
-        }.get(reg_st, (reg_st, "neutral"))
-        top.addWidget(StatusBadge(reg_lbl, reg_var))
         top.addStretch(1)
         root.addLayout(top)
+        registration = {"cho_duyet": "Chờ duyệt", "ngung_hoat_dong": "Ngừng hoạt động",
+                        "ngung_hieu_luc": "Hết hiệu lực"}.get(vehicle.get("trang_thai_xe"))
+        if registration:
+            root.addWidget(QLabel(registration))
 
         # Hàng 2: Tên xe & vị trí đỗ
         lbl_name = QLabel(
             f"{vehicle.get('ten_hang_dong_xe', '-')} · Màu: {vehicle.get('mau_xe') or '-'} "
             f"({vehicle.get('ten_loai_xe') or vehicle.get('ma_loai_xe', '')})"
         )
-        lbl_name.setStyleSheet(
-            f"font-size: 13px; font-weight: 600; color: {Colors.TEXT_PRIMARY}; border: none;"
-        )
+        lbl_name.setObjectName("LocationVehicleName")
+        lbl_name.setWordWrap(True)
         root.addWidget(lbl_name)
 
         slot_code = vehicle.get("ma_vi_tri_co_dinh")
         zone_name = vehicle.get("ten_khu_vuc") or vehicle.get("ma_khu_vuc_phan_cong") or "Chưa phân khu"
         if slot_code:
-            loc_txt = f"Vị trí cố định (3.4.2): Ô {slot_code} — {zone_name}"
+            loc_txt = f"Vị trí cố định: Ô {slot_code} — {zone_name}"
         else:
-            loc_txt = f"Khu vực đỗ (3.4.2): {zone_name}"
+            loc_txt = f"Khu vực đỗ: {zone_name}"
         lbl_loc = QLabel(loc_txt)
-        lbl_loc.setStyleSheet(f"font-size: 12.5px; color: {Colors.ROYAL_BLUE}; font-weight: 600; border: none;")
+        lbl_loc.setObjectName("LocationSlot")
+        lbl_loc.setWordWrap(True)
         root.addWidget(lbl_loc)
 
-        # Hàng 3: Thời gian vào / ra gần nhất (3.4.3)
-        t_in = vehicle.get("thoi_gian_vao") or "Chưa có lượt vào"
-        t_out = vehicle.get("thoi_gian_ra") or "Chưa có lượt ra"
-        lbl_time = QLabel(f"Vào gần nhất: {t_in}   |   Ra gần nhất: {t_out}")
+        # Hàng 3: Thời gian vào / ra gần nhất
+        t_in = _format_trip_time(vehicle.get("thoi_gian_vao"), missing="Chưa có lượt vào")
+        t_out = _format_trip_time(vehicle.get("thoi_gian_ra"), missing="Chưa có lượt ra")
+        lbl_time = QLabel(f"Vào gần nhất: {t_in}\nRa gần nhất: {t_out}")
+        lbl_time.setTextFormat(Qt.TextFormat.PlainText)
         lbl_time.setWordWrap(True)
-        lbl_time.setStyleSheet(f"font-size: 11.5px; color: {Colors.TEXT_MUTED}; border: none;")
+        lbl_time.setObjectName("LocationTime")
         root.addWidget(lbl_time)
 
-        # Hàng 4: Nút định vị & Xem cà-vẹt
+        # Hàng 4: Nút định vị
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        btn_locate = QPushButton("Định vị trên Sơ đồ (2D/3D)")
+        btn_locate = QPushButton("Định vị")
         set_button_variant(btn_locate, "primary", "sm")
         btn_locate.clicked.connect(lambda: self.locate_requested.emit(self.vehicle))
 
-        btn_cavet = QPushButton("Xem ảnh Cà-vẹt")
-        set_button_variant(btn_cavet, "default", "sm")
-        btn_cavet.clicked.connect(lambda: self.cavet_requested.emit(self.vehicle))
-
         actions.addWidget(btn_locate)
-        actions.addWidget(btn_cavet)
         actions.addStretch(1)
         root.addLayout(actions)
 
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.locate_requested.emit(self.vehicle)
+        super().mouseReleaseEvent(event)
+
 
 class VehicleLookupView(QWidget):
-    """Màn hình 3.4.1–3.4.4: Vehicle Status Cards + Mini-Map 2D/3D định vị & 10 lượt gần nhất."""
+    """Danh sách xe, bản đồ liên thông và lịch sử của xe đang chọn."""
 
     lookup_requested = Signal(str)
 
@@ -139,140 +143,112 @@ class VehicleLookupView(QWidget):
         self,
         socket_client: Optional[SocketClient] = None,
         parent: Optional[QWidget] = None,
+        *, phone_mode: bool = False,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("ResidentVehicleLookup")
+        self.phone_mode = phone_mode
+        apply_resident_emerald_stylesheet(self, _LOOKUP_QSS, phone_mode=phone_mode)
         self.controller = VehicleLookupController(self, socket_client)
         self._vehicles: List[Dict[str, Any]] = []
-        self._zone_maps: Dict[str, List[Dict[str, Any]]] = {}
-        self._zone_info: Dict[str, Dict[str, Any]] = {}
         self._selected_vehicle_id: Optional[int] = None
-        self._pulse_on = False
-
-        self._pulse_timer = QTimer(self)
-        self._pulse_timer.setInterval(550)
-        self._pulse_timer.timeout.connect(self._toggle_pulse)
-
         self._build_ui()
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
-        root.setSpacing(14)
+        phone = self.phone_mode
+        root = resident_scroll_layout(self) if phone else QVBoxLayout(self)
+        root.setContentsMargins(*(12, 12, 12, 12) if phone else (24, 22, 24, 22))
+        root.setSpacing(10 if phone else 16)
 
-        header = QHBoxLayout()
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        lbl_title = QLabel("Tra cứu & Định vị Xe Cư dân (3.4)")
-        lbl_title.setStyleSheet(
-            f"font-family: {Fonts.HEADING_FAMILY}; font-size: 21px; font-weight: 700; color: {Colors.TEXT_PRIMARY};"
-        )
-        lbl_sub = QLabel(
-            "Theo dõi xe đang ở trong/ngoài bãi, định vị vị trí đỗ 2D/3D và 10 lượt vào/ra gần nhất"
-        )
-        lbl_sub.setStyleSheet(f"font-size: 12.5px; color: {Colors.TEXT_MUTED};")
-        title_col.addWidget(lbl_title)
-        title_col.addWidget(lbl_sub)
-        header.addLayout(title_col, 1)
-
-        self.txt_kw = QLineEdit()
-        self.txt_kw.setPlaceholderText("Lọc biển số, tên xe, mã ô đỗ...")
-        self.txt_kw.setMaximumWidth(260)
-        self.btn_refresh = QPushButton("Tìm / Làm mới")
-        set_button_variant(self.btn_refresh, "default", "sm")
-        self.btn_refresh.clicked.connect(self.refresh_data)
-        header.addWidget(self.txt_kw)
-        header.addWidget(self.btn_refresh)
-        root.addLayout(header)
-
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-
-        # Cột trái: Vehicle Status Cards
-        left_card = SectionCard(
-            title="Danh sách Phương tiện & Trạng thái (3.4.1–3.4.4)",
-            subtitle="Bấm 'Định vị trên Sơ đồ' để làm nổi bật vị trí đỗ của xe",
-        )
+        columns = QVBoxLayout() if phone else QHBoxLayout()
+        columns.setSpacing(root.spacing())
+        left_card = SectionCard(title="Danh sách phương tiện")
+        if not phone:
+            left_card.setFixedWidth(320)
         self.cards_scroll = QScrollArea()
+        self.cards_scroll.setObjectName("LocationScroll")
         self.cards_scroll.setWidgetResizable(True)
         self.cards_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._cards_host = QWidget()
+        self._cards_host.setObjectName("LocationList")
         self._cards_lay = QVBoxLayout(self._cards_host)
         self._cards_lay.setContentsMargins(2, 2, 2, 2)
         self._cards_lay.setSpacing(10)
         self._cards_lay.addStretch(1)
         self.cards_scroll.setWidget(self._cards_host)
+        self._cards_host.setAutoFillBackground(False)
+        self.cards_scroll.viewport().setAutoFillBackground(False)
+        if phone:
+            self.cards_scroll.setFixedHeight(170)
+            self.cards_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            QScroller.grabGesture(self.cards_scroll.viewport(), QScroller.ScrollerGestureType.TouchGesture)
         left_card.body_layout.addWidget(self.cards_scroll, 1)
-        splitter.addWidget(left_card)
+        columns.addWidget(left_card)
 
-        # Cột phải: Mini-Map 2D/3D + Bảng 10 lượt gần nhất
         right_host = QWidget()
         right_lay = QVBoxLayout(right_host)
         right_lay.setContentsMargins(0, 0, 0, 0)
-        right_lay.setSpacing(12)
+        right_lay.setSpacing(10)
 
-        map_card = SectionCard(
-            title="Sơ đồ Định vị Xe 2D / 3D (3.4.2)",
-            subtitle="Hiển thị khu vực / ô đỗ cố định của phương tiện đang chọn",
+        map_card = SectionCard(title="Sơ đồ bãi xe")
+        self.scene_3d = ResidentGarageScene(mark_registered=True, label_font="Times New Roman")
+        if phone:
+            self.scene_3d.setMinimumWidth(0)
+        self.map_warning = QLabel("Server đang gửi sơ đồ giới hạn. Khởi động lại Server để tải đủ các khu.")
+        self.map_warning.setWordWrap(True)
+        self.map_warning.setObjectName("LocationMapWarning")
+        self.map_warning.hide()
+        map_card.body_layout.addWidget(self.map_warning)
+        map_card.body_layout.addWidget(self.scene_3d, 1)
+        legend = (
+            ("trong", "Trống"),
+            ("dang_co_xe", "Đang đỗ"),
+            ("ngung_su_dung", "Ngừng dùng"),
         )
-        self.btn_2d = QPushButton("2D Mini-Map")
-        self.btn_3d = QPushButton("3D Sa bàn")
-        set_button_variant(self.btn_2d, "primary", "sm")
-        set_button_variant(self.btn_3d, "default", "sm")
-        self.btn_2d.clicked.connect(lambda: self._switch_map_mode(0))
-        self.btn_3d.clicked.connect(lambda: self._switch_map_mode(1))
-        map_card.add_header_widget(self.btn_2d)
-        map_card.add_header_widget(self.btn_3d)
-
-        self.lbl_focus_banner = QLabel("Chọn một phương tiện bên trái để định vị.")
-        self.lbl_focus_banner.setStyleSheet(
-            f"font-size: 12.5px; font-weight: 600; color: {Colors.ROYAL_BLUE}; "
-            f"background-color: {Colors.ROYAL_BLUE_SOFT}; border-radius: 8px; padding: 6px 10px;"
-        )
-        map_card.body_layout.addWidget(self.lbl_focus_banner)
-
-        self.map_stack = QStackedWidget()
-        self.grid_2d = ParkingGridWidget(columns=4)
-        self.scene_3d = Parking3DSceneWidget(columns=4)
-        self.scene_3d.setMinimumHeight(250)
-        self.moto_zone_info = EmptyStateWidget(
-            title="Khu vực đỗ Xe máy chung cư",
-            description="Xe máy phân bổ theo khu vực chung không gán ô đỗ cố định.",
-        )
-        self.map_stack.addWidget(self.grid_2d)
-        self.map_stack.addWidget(self.scene_3d)
-        self.map_stack.addWidget(self.moto_zone_info)
-        map_card.body_layout.addWidget(self.map_stack, 1)
+        legend_label = QLabel("　".join(
+            f'<span style="color:{STATUS[state]}">●</span> {label}' for state, label in legend
+        ))
+        legend_label.setWordWrap(phone)
+        map_card.body_layout.addWidget(legend_label)
         right_lay.addWidget(map_card, 3)
 
-        hist_card = SectionCard(
-            title="10 Lượt Vào / Ra Gần Nhất (3.4.3)",
-            subtitle="Trích xuất trực tiếp từ nhật ký cổng parking_history_*.jsonl",
-        )
+        hist_card = SectionCard(title="Lịch sử ra vào")
         self.tbl_history = QTableWidget(0, 5)
         self.tbl_history.setHorizontalHeaderLabels(
             ["Mã lượt", "Thời gian vào", "Thời gian ra", "Khu vực / Ô", "Trạng thái"]
         )
         style_table(self.tbl_history)
+        header = self.tbl_history.horizontalHeader()
+        if phone:
+            self.tbl_history.setMinimumHeight(170)
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+            for column, width in ((0, 60), (3, 76), (4, 92)):
+                self.tbl_history.setColumnWidth(column, width)
+            QScroller.grabGesture(self.tbl_history.viewport(), QScroller.ScrollerGestureType.TouchGesture)
+        else:
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         hist_card.body_layout.addWidget(self.tbl_history, 1)
         right_lay.addWidget(hist_card, 2)
 
-        splitter.addWidget(right_host)
-        splitter.setSizes([470, 580])
-        root.addWidget(splitter, 1)
+        for card in (left_card, map_card, hist_card):
+            card.setStyleSheet("")
+            card.title_label.setStyleSheet("")
+            if phone:
+                compact_resident_card(card)
 
-    def _switch_map_mode(self, idx: int) -> None:
-        if self.map_stack.currentIndex() == 2:
-            return
-        self.map_stack.setCurrentIndex(idx)
-        set_button_variant(self.btn_2d, "primary" if idx == 0 else "default", "sm")
-        set_button_variant(self.btn_3d, "primary" if idx == 1 else "default", "sm")
+        columns.addWidget(right_host, 1)
+        root.addLayout(columns, 1)
 
     def refresh_data(self) -> None:
-        self.lookup_requested.emit(self.txt_kw.text().strip())
+        self.lookup_requested.emit("")
 
     def set_data(self, data: Dict[str, Any]) -> None:
-        self._vehicles = list(data.get("vehicles") or [])
-        self._zone_maps = dict(data.get("zone_maps") or {})
-        self._zone_info = dict(data.get("zone_info") or {})
+        self.map_warning.setVisible(data.get("map_scope") not in ("all_active_zones", "current_zones"))
+        self._vehicles = sorted(data.get("vehicles") or [], key=lambda v: not v.get("dang_trong_bai"))
+        zones = data.get("zone_info") or {}
+        self.scene_3d.set_layout(data.get("zone_maps") or {}, zones)
 
         if self._vehicles and (
             self._selected_vehicle_id is None
@@ -285,22 +261,24 @@ class VehicleLookupView(QWidget):
             (v for v in self._vehicles if v.get("ma_phuong_tien") == self._selected_vehicle_id),
             None,
         )
-        self._focus_vehicle(selected)
+        self._show_vehicle(selected)
 
     def _render_cards(self) -> None:
         while self._cards_lay.count():
             item = self._cards_lay.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
 
         if not self._vehicles:
-            self._cards_lay.addWidget(
-                EmptyStateWidget(
-                    title="Chưa có phương tiện phù hợp",
-                    description="Đăng ký xe tại mục 3.2 hoặc xóa từ khóa tìm kiếm để xem tất cả xe.",
-                )
+            empty = EmptyStateWidget(
+                title="Chưa có phương tiện",
+                description="Đăng ký xe tại mục Phương tiện & chỗ đỗ.",
             )
+            empty.setObjectName("LocationEmpty")
+            empty.setStyleSheet("")
+            self._cards_lay.addWidget(empty)
             self._cards_lay.addStretch(1)
             return
 
@@ -310,100 +288,48 @@ class VehicleLookupView(QWidget):
                 selected=(v.get("ma_phuong_tien") == self._selected_vehicle_id),
             )
             card.locate_requested.connect(self._on_locate_vehicle)
-            card.cavet_requested.connect(self._on_view_cavet)
             self._cards_lay.addWidget(card)
         self._cards_lay.addStretch(1)
 
     def _on_locate_vehicle(self, vehicle: Dict[str, Any]) -> None:
         self._selected_vehicle_id = vehicle.get("ma_phuong_tien")
         self._render_cards()
-        self._focus_vehicle(vehicle)
+        self._show_vehicle(vehicle, locate=True)
+        if self.phone_mode:
+            self.findChild(QScrollArea, "ResidentPageScroll").ensureWidgetVisible(self.scene_3d, 0, 12)
 
-    def _on_view_cavet(self, vehicle: Dict[str, Any]) -> None:
-        dlg = ZoomableCavetDialog(
-            title=f"Ảnh Cà-vẹt xe {vehicle.get('bien_so_xe', '')}",
-            socket_client=self.controller.socket_client,
-            ma_phuong_tien=vehicle.get("ma_phuong_tien"),
-            duong_dan_cavet=str(vehicle.get("duong_dan_cavet") or ""),
-            parent=self,
-        )
-        dlg.exec()
+    def select_vehicle(self, vehicle_id):
+        selected = next((v for v in self._vehicles if v.get("ma_phuong_tien") == vehicle_id), None)
+        if selected:
+            self._on_locate_vehicle(selected)
 
-    def _focus_vehicle(self, vehicle: Optional[Dict[str, Any]]) -> None:
-        self._pulse_timer.stop()
-        if vehicle is None:
-            self.lbl_focus_banner.setText("Chọn một phương tiện bên trái để định vị.")
-            self.grid_2d.set_slots([])
-            self.scene_3d.set_slots([])
+    def _show_vehicle(self, vehicle, *, locate=False):
+        if not vehicle:
+            self._selected_vehicle_id = None
+            self.scene_3d.clear_focus()
             self.tbl_history.setRowCount(0)
             return
-
-        plate = str(vehicle.get("bien_so_xe") or "---")
-        slot_code = vehicle.get("ma_vi_tri_co_dinh")
-        zone_id = str(vehicle.get("ma_khu_vuc_phan_cong") or "")
-        zone_name = str(vehicle.get("ten_khu_vuc") or zone_id or "Chưa phân khu")
-        in_yard = bool(vehicle.get("dang_trong_bai"))
-
-        self.lbl_focus_banner.setText(
-            f"Đang định vị: {plate} · {'Đang đỗ trong bãi' if in_yard else 'Đang ở ngoài bãi'} · "
-            f"{f'Ô cố định {slot_code} ({zone_name})' if slot_code else f'Khu vực {zone_name}'}"
-        )
-
-        slots = list(self._zone_maps.get(zone_id) or [])
-        if slots:
-            if self.map_stack.currentIndex() == 2:
-                self.map_stack.setCurrentIndex(0)
-            self.grid_2d.set_slots(slots)
-            self.scene_3d.set_slots(slots, columns=4)
-            self.scene_3d.set_selected_slot(str(slot_code) if slot_code else None)
-            if slot_code:
-                self._pulse_on = True
-                self._apply_slot_highlight(str(slot_code), True)
-                self._pulse_timer.start()
-        else:
-            z_meta = self._zone_info.get(zone_id) or {}
-            total = z_meta.get("tong_so_cho", vehicle.get("tong_so_cho", "-"))
-            used = z_meta.get("so_xe_dang_gui", vehicle.get("so_xe_dang_gui", "-"))
-            self.map_stack.setCurrentIndex(2)
-            # Cập nhật mô tả khu vực xe máy
-            for lbl in self.moto_zone_info.findChildren(QLabel):
-                if "Khu vực" in lbl.text() or "Xe máy" in lbl.text():
-                    lbl.setText(f"{zone_name} (Đang gửi: {used}/{total} chỗ)")
-                    break
+        slot = vehicle.get("ma_vi_tri_co_dinh")
+        zone = vehicle.get("ma_khu_vuc_phan_cong")
+        is_moto = vehicle.get("ma_loai_xe") == "XE_MAY"
+        target = zone if is_moto else slot
+        if not vehicle.get("dang_trong_bai") or target not in self.scene_3d.targets:
+            self.scene_3d.clear_focus()
+        elif locate:
+            place = (vehicle.get("ten_khu_vuc") or zone) if is_moto else slot
+            plate = vehicle.get("bien_so_xe") or ""
+            self.scene_3d.locate(target, f"{plate} · {place}")
+        elif self.scene_3d.focused_code != target:
+            self.scene_3d.clear_focus()
 
         history = list(vehicle.get("recent_history") or [])[:10]
         self.tbl_history.setRowCount(len(history))
         for idx, h in enumerate(history):
             self.tbl_history.setItem(idx, 0, QTableWidgetItem(str(h.get("ma_luot_gui") or "-")))
-            self.tbl_history.setItem(idx, 1, QTableWidgetItem(str(h.get("thoi_gian_vao") or "-")))
-            self.tbl_history.setItem(idx, 2, QTableWidgetItem(str(h.get("thoi_gian_ra") or "-")))
-            loc = h.get("ma_vi_tri") or h.get("ma_khu_vuc") or "-"
+            self.tbl_history.setItem(idx, 1, QTableWidgetItem(_format_trip_time(h.get("thoi_gian_vao"))))
+            self.tbl_history.setItem(idx, 2, QTableWidgetItem(_format_trip_time(h.get("thoi_gian_ra"))))
+            loc = h.get("ma_vi_tri") or h.get("ten_khu_vuc") or h.get("ma_khu_vuc") or "-"
             self.tbl_history.setItem(idx, 3, QTableWidgetItem(str(loc)))
-            self.tbl_history.setItem(idx, 4, QTableWidgetItem(str(h.get("trang_thai") or "-")))
-
-    def _toggle_pulse(self) -> None:
-        selected = next(
-            (v for v in self._vehicles if v.get("ma_phuong_tien") == self._selected_vehicle_id),
-            None,
-        )
-        slot_code = selected.get("ma_vi_tri_co_dinh") if selected else None
-        if not slot_code:
-            self._pulse_timer.stop()
-            return
-        self._pulse_on = not self._pulse_on
-        self._apply_slot_highlight(str(slot_code), self._pulse_on)
-
-    def _apply_slot_highlight(self, target_code: str, bright: bool) -> None:
-        for idx in range(self.grid_2d._grid.count()):
-            item = self.grid_2d._grid.itemAt(idx)
-            tile = item.widget() if item is not None else None
-            if tile is None or not hasattr(tile, "slot_data"):
-                continue
-            if str(tile.slot_data.get("ma_vi_tri") or "") == target_code:
-                border = Colors.ROYAL_BLUE if bright else Colors.WARNING
-                bg = "#DBEAFE" if bright else "#FEF3C7"
-                tile.setStyleSheet(
-                    f"QPushButton {{ font-family: {Fonts.MONO_FAMILY}; font-size: 12px; font-weight: 800; "
-                    f"background-color: {bg}; color: {Colors.TEXT_PRIMARY}; "
-                    f"border: 3px solid {border}; border-radius: 8px; padding: 6px; }}"
-                )
+            state = h.get("trang_thai") or "—"
+            self.tbl_history.setItem(idx, 4, QTableWidgetItem(
+                {"dang_gui": "Trong bãi", "da_ra_bai": "Đã ra bãi"}.get(state, state)))

@@ -1,19 +1,31 @@
-from modules.auth_infra_billing.database.reporting import _resolve_db, _safe_fetch_all, _safe_fetch_one, collect_parking_capacity
+from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List
+from modules.auth_infra_billing.database.staff_schedule import work_now
+from modules.auth_infra_billing.database.reporting import (
+    _resolve_db, _safe_fetch_all, _safe_fetch_one, collect_operational_capacity, collect_parking_capacity,
+    visitor_price,
+)
 from modules.core_network.server.services.file_logger import FileLogger
 from modules.core_network.server.network.router import BusinessError
 from modules.core_network.server.models.session_manager import SessionManager
 from modules.core_network.server.models.state_store import StateStore
+from modules.core_network.shared.admin_logs import account_lock_event, LOG_RESULT_LABELS, log_display_fields, normalize_log_search
 from modules.core_network.shared.constants import (
     InvoiceStatus,
     LogLevels,
+    ParkingCustomerTypes,
     RequestStatus,
     Roles,
     SlotStatus,
     TransactionStatus,
+    VehicleTypes,
     ZoneStatus,
 )
+
+
+class _SessionNotFound(BusinessError):
+    error_code = "SESSION_NOT_FOUND"
 
 
 class AdminDashboardModel:
@@ -33,35 +45,70 @@ class AdminDashboardModel:
     def _db(self) -> Any:
         return _resolve_db(self._db_provider)
 
+    def system_overview(self) -> Dict[str, Any]:
+        probe = _safe_fetch_one(self._db(), "SELECT 1 AS ok")
+        try:
+            errors = self.file_logger.query_logs("error", filters={"muc_do": LogLevels.ERROR.value}, limit=20)
+            fields = ("timestamp", "nguon", "ma_loi", "noi_dung")
+            recent_errors = [{key: entry.get(key, "") for key in fields} for entry in errors]
+        except (OSError, UnicodeError):
+            recent_errors = None
+        return {
+            "db_connected": bool(probe and probe.get("ok") == 1),
+            "connected_sessions": len(self.session_manager.list_sessions()),
+            "recent_errors": recent_errors,
+        }
+
     def dashboard_summary(self, raw_ky_thu_thang_nam) -> Dict[str, Any]:
         """Tổng hợp 4 nhóm KPI Dashboard cho Quản lý chung cư (1.1.1 – 1.1.4)."""
         db = self._db()
-        ky_thu = str(raw_ky_thu_thang_nam or datetime.now().strftime("%m/%Y"))
-        today_str = datetime.now().date().isoformat()
+        now = work_now()
+        ky_thu = str(raw_ky_thu_thang_nam or now.strftime("%m/%Y"))
+        today_str = now.date().isoformat()
 
         pending_requests = self._collect_pending_requests(db)
         parking_capacity = collect_parking_capacity(db, self.state_store)
+        if parking_capacity["khu_vuc"]:
+            parking_capacity["operational"] = collect_operational_capacity(db, self.state_store, parking_capacity["khu_vuc"])
         revenue_summary = self._collect_revenue_summary(db, ky_thu, today_str)
         system_alerts = self._collect_system_alerts(db)
+        residents = _safe_fetch_one(db, "SELECT COUNT(*) AS total FROM cu_dan") or {}
 
         return {
-            "generated_at": datetime.now().isoformat(timespec="seconds"),
+            "generated_at": now.isoformat(timespec="seconds"),
             "db_connected": db is not None,
             "ky_thu_thang_nam": ky_thu,
             "pending_requests": pending_requests,   # 1.1.1
             "parking_capacity": parking_capacity,   # 1.1.2
             "revenue_summary": revenue_summary,     # 1.1.3
             "system_alerts": system_alerts,         # 1.1.4
+            "resident_count": residents.get("total"),
+            "parking_entries_today": self._collect_daily_entries(today_str),
+            "visitor_prices": {
+                kind.value: visitor_price(db, kind.value) for kind in VehicleTypes
+            } if db is not None else {},
         }
+
+    def _collect_daily_entries(self, today: str) -> Dict[str, int]:
+        totals = {kind.value: 0 for kind in ParkingCustomerTypes}
+        seen = set()
+        for row in self.file_logger.query_logs("parking_history", start_date=today, end_date=today, limit=0):
+            stay = row.get("ma_luot_gui")
+            kind = row.get("loai_khach")
+            if not stay or stay in seen or kind not in totals or str(row.get("thoi_gian_vao") or "")[:10] != today:
+                continue
+            seen.add(stay)
+            totals[kind] += 1
+        return totals
 
     def _collect_pending_requests(self, db: Any) -> Dict[str, Any]:
         """1.1.1 Yêu cầu đang chờ duyệt (đăng ký/sửa/ngừng xe & mua thêm chỗ)."""
         vehicle_reqs = _safe_fetch_all(
             db,
             """
-            SELECT y.ma_yeu_cau_xe AS ma_yeu_cau,
+            SELECT COUNT(*) OVER () AS tong_cho_duyet, y.ma_yeu_cau_xe AS ma_yeu_cau,
                    'dang_ky_xe' AS nhom_yeu_cau,
-                   y.loai_yeu_cau,
+                   y.loai_yeu_cau, y.trang_thai_duyet,
                    y.ngay_gui_yeu_cau AS thoi_gian_gui,
                    cd.ho_ten AS ten_cu_dan,
                    cd.ma_can_ho,
@@ -70,7 +117,7 @@ class AdminDashboardModel:
             JOIN cu_dan cd ON cd.ma_cu_dan = y.ma_cu_dan
             LEFT JOIN phuong_tien pt ON pt.ma_phuong_tien = y.ma_phuong_tien
             WHERE y.trang_thai_duyet = %s
-            ORDER BY y.ngay_gui_yeu_cau DESC
+            ORDER BY y.ngay_gui_yeu_cau DESC, y.ma_yeu_cau_xe DESC
             LIMIT 20
             """,
             (RequestStatus.CHO_DUYET.value,),
@@ -78,9 +125,9 @@ class AdminDashboardModel:
         slot_reqs = _safe_fetch_all(
             db,
             """
-            SELECT y.ma_yeu_cau_cho AS ma_yeu_cau,
+            SELECT COUNT(*) OVER () AS tong_cho_duyet, y.ma_yeu_cau_cho AS ma_yeu_cau,
                    'mua_them_cho' AS nhom_yeu_cau,
-                   'mua_them_cho' AS loai_yeu_cau,
+                   'mua_them_cho' AS loai_yeu_cau, y.trang_thai_duyet,
                    y.ngay_gui_yeu_cau AS thoi_gian_gui,
                    cd.ho_ten AS ten_cu_dan,
                    y.ma_can_ho,
@@ -88,7 +135,7 @@ class AdminDashboardModel:
             FROM yeu_cau_mua_them_cho y
             JOIN cu_dan cd ON cd.ma_cu_dan = y.ma_cu_dan
             WHERE y.trang_thai_duyet = %s
-            ORDER BY y.ngay_gui_yeu_cau DESC
+            ORDER BY y.ngay_gui_yeu_cau DESC, y.ma_yeu_cau_cho DESC
             LIMIT 20
             """,
             (RequestStatus.CHO_DUYET.value,),
@@ -98,10 +145,12 @@ class AdminDashboardModel:
             key=lambda item: str(item.get("thoi_gian_gui") or ""),
             reverse=True,
         )
+        vehicle_count = int(vehicle_reqs[0].get("tong_cho_duyet", len(vehicle_reqs))) if vehicle_reqs else 0
+        slot_count = int(slot_reqs[0].get("tong_cho_duyet", len(slot_reqs))) if slot_reqs else 0
         return {
-            "so_yeu_cau_xe": len(vehicle_reqs),
-            "so_yeu_cau_mua_cho": len(slot_reqs),
-            "tong_cho_duyet": len(vehicle_reqs) + len(slot_reqs),
+            "so_yeu_cau_xe": vehicle_count,
+            "so_yeu_cau_mua_cho": slot_count,
+            "tong_cho_duyet": vehicle_count + slot_count,
             "items": combined[:20],
         }
 
@@ -207,7 +256,7 @@ class AdminDashboardModel:
         stopped_slots = _safe_fetch_all(
             db,
             """
-            SELECT ma_vi_tri, ma_khu_vuc, ly_do_ngung, thoi_gian_cap_nhat
+            SELECT COUNT(*) OVER () AS tong_vi_tri_ngung, ma_vi_tri, ma_khu_vuc, ly_do_ngung, thoi_gian_cap_nhat
             FROM vi_tri_do
             WHERE trang_thai_vi_tri = %s
             ORDER BY thoi_gian_cap_nhat DESC
@@ -227,8 +276,12 @@ class AdminDashboardModel:
             )
 
         alert_items.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
+        levels = Counter(item["muc_do"] for item in alert_items)
+        if stopped_slots:
+            levels[LogLevels.WARN.value] += int(stopped_slots[0].get("tong_vi_tri_ngung", len(stopped_slots))) - len(stopped_slots)
         return {
-            "tong_canh_bao": len(alert_items),
+            "tong_canh_bao": sum(levels.values()),
+            "theo_muc_do": dict(levels),
             "items": alert_items[:25],
         }
 
@@ -310,7 +363,7 @@ class AdminDashboardModel:
                    COALESCE(cd.email, nv.email, '') AS email,
                    cd.ma_cu_dan,
                    cd.ma_can_ho,
-                   cd.dia_chi,
+                   COALESCE(cd.dia_chi, nv.dia_chi) AS dia_chi,
                    nv.ma_nhan_vien,
                    nv.ma_nhan_vien_code,
                    nv.chuc_vu
@@ -324,7 +377,7 @@ class AdminDashboardModel:
         if db is not None and account is None:
             raise BusinessError(f"Không tìm thấy tài khoản mã {ma_tai_khoan}.")
 
-        last_auth = self.file_logger.get_last_auth_for_account(int(ma_tai_khoan))
+        last_login = self.file_logger.get_last_login_for_account(int(ma_tai_khoan))
         active_sessions = [
             s for s in self.session_manager.list_sessions()
             if s.get("ma_tai_khoan") == int(ma_tai_khoan)
@@ -332,7 +385,7 @@ class AdminDashboardModel:
         return {
             "db_connected": db is not None,
             "account": account,
-            "last_login": last_auth,
+            "last_login": last_login,
             "active_sessions": active_sessions,
         }
 
@@ -349,7 +402,9 @@ class AdminDashboardModel:
             end_date=end_date,
             filters=filters,
             limit=limit,
+            predicate=lambda record: account_lock_event(record) is not None,
         )
+        self._fill_log_actor_names(items)
         return {
             "total": len(items),
             "items": items,
@@ -371,19 +426,26 @@ class AdminDashboardModel:
         """4.3.2: Xem chi tiết một phiên kết nối theo `session_id`."""
         if not session_id:
             raise BusinessError("Thiếu `session_id` để xem chi tiết phiên kết nối.")
-        target = self.session_manager.get_session(session_id)
+        target = self.session_manager.session_details(session_id)
         if target is None:
-            raise BusinessError(f"Phiên kết nối '{session_id}' không còn tồn tại trên RAM.")
-        return {"session": target.to_public_dict()}
+            raise _SessionNotFound("Phiên kết nối đã kết thúc.")
+        return {"session": target}
 
     def admin_query_logs(self, payload, log_type) -> Dict[str, Any]:
-        """4.4.1 / 4.4.2 / 4.4.3: Truy vấn nhật ký thao tác, đăng nhập và lỗi hệ thống."""
-        if log_type not in ("audit", "auth", "error", "parking_history"):
+        """Truy vấn riêng từng loại hoặc gộp nhật ký thao tác, đăng nhập và lỗi hệ thống."""
+        system_log_types = ("audit", "auth", "error")
+        if log_type not in (*system_log_types, "all", "parking_history"):
             raise BusinessError(f"Loại nhật ký không hợp lệ: '{log_type}'.")
 
         start_date = payload.get("start_date")
         end_date = payload.get("end_date")
         limit = int(payload.get("limit") or 200)
+        is_system_log = log_type != "parking_history"
+        keyword = normalize_log_search(str(payload.get("display_keyword") or "")) if is_system_log else ""
+        outcome = str(payload.get("outcome") or "") if is_system_log else ""
+        if outcome and outcome not in LOG_RESULT_LABELS:
+            raise BusinessError("Bộ lọc kết quả nhật ký không hợp lệ.")
+        result_label = LOG_RESULT_LABELS.get(outcome)
 
         filters: Dict[str, Any] = {}
         for key in (
@@ -400,15 +462,60 @@ class AdminDashboardModel:
             if payload.get(key) not in (None, ""):
                 filters[key] = payload[key]
 
-        items = self.file_logger.query_logs(
-            log_type=log_type,
-            start_date=start_date,
-            end_date=end_date,
-            filters=filters,
-            limit=limit,
-        )
+        def query(kind: str) -> List[Dict[str, Any]]:
+            return self.file_logger.query_logs(
+                log_type=kind, start_date=start_date, end_date=end_date, filters=filters,
+                limit=0 if keyword or outcome else limit,
+            )
+
+        if log_type == "all":
+            items = [{**item, "log_type": kind} for kind in system_log_types for item in query(kind)]
+        else:
+            items = query(log_type)
+
+        if keyword:
+            self._fill_log_actor_names(items)
+        if keyword or outcome:
+            matching_items = []
+            for item in items:
+                kind = item["log_type"] if log_type == "all" else log_type
+                fields = log_display_fields(item, kind)
+                if result_label and fields["ket_qua"] != result_label:
+                    continue
+                if keyword and not any(keyword in normalize_log_search(text) for text in fields.values()):
+                    continue
+                matching_items.append(item)
+            items = matching_items
+
+        if log_type == "all":
+            items.sort(key=lambda item: str(item.get("timestamp") or "").replace(" ", "T", 1), reverse=True)
+        if limit > 0:
+            items = items[:limit]
+        if is_system_log and not keyword:
+            self._fill_log_actor_names(items)
         return {
             "log_type": log_type,
             "total": len(items),
             "items": items,
         }
+
+    def _fill_log_actor_names(self, items: List[Dict[str, Any]]) -> None:
+        account_ids = {
+            item["ma_tai_khoan"] for item in items
+            if not item.get("ho_ten") and isinstance(item.get("ma_tai_khoan"), int)
+        }
+        if not account_ids:
+            return
+        accounts = _safe_fetch_all(self._db(), """
+            SELECT tk.ma_tai_khoan, COALESCE(cd.ho_ten, nv.ho_ten) AS ho_ten
+            FROM tai_khoan tk
+            LEFT JOIN cu_dan cd ON cd.ma_tai_khoan = tk.ma_tai_khoan
+            LEFT JOIN nhan_vien nv ON nv.ma_tai_khoan = tk.ma_tai_khoan
+            WHERE tk.ma_tai_khoan = ANY(%s)
+        """, (list(account_ids),))
+        names = {row["ma_tai_khoan"]: row["ho_ten"] for row in accounts if row.get("ho_ten")}
+        for item in items:
+            if not item.get("ho_ten") and isinstance(item.get("ma_tai_khoan"), int):
+                name = names.get(item["ma_tai_khoan"])
+                if name:
+                    item["ho_ten"] = name

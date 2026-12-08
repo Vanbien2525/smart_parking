@@ -65,6 +65,73 @@ QPushButton.SidebarNavBtn[active="true"] {
     border-left: 3px solid #2563EB;
 }
 
+QWidget#Sidebar QPushButton#SidebarLogout {
+    background-color: #EAF0F7;
+    color: #263850;
+    border: 1px solid #CBD5E1;
+    border-radius: 8px;
+    margin: 4px 8px 0;
+    padding: 8px 10px;
+}
+
+QWidget#Sidebar QPushButton#SidebarLogout:hover {
+    background-color: #DCE8F6;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 0.25, y2: 1,
+        stop: 0 #F5F4F0, stop: 0.58 #E8EDE8, stop: 1 #D8E4DF);
+    border-right-color: #BECFC6;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QLabel#SidebarBrandTitle {
+    font-family: "Times New Roman";
+    font-size: 18px;
+    color: #1F6F54;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QLabel#SidebarBrandSubtitle {
+    font-family: "Times New Roman";
+    font-size: 12px;
+    color: #465E52;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton.SidebarNavBtn {
+    color: #24392F;
+    border: 1px solid transparent;
+    border-left-width: 3px;
+    border-radius: 8px;
+    margin: 1px 8px;
+    padding: 8px 11px;
+    min-height: 21px;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton.SidebarNavBtn[hasNavIcon="true"] {
+    font-family: "Times New Roman";
+    font-size: 15px;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton.SidebarNavBtn:hover,
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton.SidebarNavBtn:focus {
+    background-color: #E8EDE8;
+    border-color: #BECFC6;
+    color: #1F6F54;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton.SidebarNavBtn[active="true"] {
+    background-color: #D8E4DF;
+    border-color: #A8BFB2;
+    border-left-color: #1F6F54;
+    color: #1F6F54;
+    font-weight: 700;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"][collapsed="true"] QPushButton.SidebarNavBtn {
+    text-align: center;
+    padding-left: 0;
+    padding-right: 2px;
+}
+
 QPushButton#SidebarCollapseBtn {
     background-color: #111C3A;
     color: #94A3B8;
@@ -77,6 +144,49 @@ QPushButton#SidebarCollapseBtn {
 QPushButton#SidebarCollapseBtn:hover {
     background-color: #1E293B;
     color: #FFFFFF;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton#SidebarCollapseBtn {
+    background-color: #F5F4F0;
+    color: #24392F;
+    border-color: #BECFC6;
+    font-family: "Times New Roman";
+    font-size: 15px;
+    padding: 0;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton#SidebarCollapseBtn:hover,
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton#SidebarCollapseBtn:focus {
+    background-color: #D8E4DF;
+    border-color: #A8BFB2;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton#SidebarLogout {
+    background-color: #D9B061;
+    color: #302517;
+    border: 1px solid #B58C45;
+    border-radius: 8px;
+    margin: 0 8px;
+    padding: 8px 13px;
+    min-height: 21px;
+    text-align: left;
+    font-family: "Times New Roman";
+    font-size: 15px;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton#SidebarLogout:hover,
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton#SidebarLogout:focus {
+    background-color: #E4BF76;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"] QPushButton#SidebarLogout:pressed {
+    background-color: #CDA258;
+}
+
+QWidget#Sidebar[emeraldSidebar="true"][collapsed="true"] QPushButton#SidebarLogout {
+    text-align: center;
+    padding-left: 0;
+    padding-right: 0;
 }
 
 /* ======================== TOPBAR MẢNH ======================== */
@@ -94,6 +204,116 @@ QLabel#TopbarTitle {
 QLabel#TopbarSubtitle {
     color: #64748B;
     font-size: 12px;
+}
+
+QMainWindow[emeraldShell="true"] * {
+    font-family: "Times New Roman";
+}
+
+QMainWindow[emeraldShell="true"] QWidget#Topbar {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+        stop: 0 #FCFBF8, stop: 1 #F0F3EF);
+    border-bottom: 1px solid #BECFC6;
+}
+
+QMainWindow[emeraldShell="true"] QLabel#TopbarTitle {
+    font-size: 20px;
+    color: #1F6F54;
+}
+
+QMainWindow[emeraldShell="true"] QLabel#TopbarSubtitle {
+    color: #465E52;
+}
+
+QLabel#EmeraldTopbarIcon {
+    background-color: #D8E4DF;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+}
+
+QLabel#AdminRoleBadge {
+    color: #1F6F54;
+    background-color: #D8E4DF;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+QMainWindow[emeraldShell="true"] QDialog,
+QMainWindow[emeraldShell="true"] QMenu,
+QMainWindow[emeraldShell="true"] QToolTip {
+    background-color: #FCFBF8;
+    color: #24392F;
+}
+
+QMainWindow[emeraldShell="true"] QMenu::item:selected {
+    background-color: #D8E4DF;
+    color: #173D30;
+}
+
+QMainWindow[emeraldShell="true"] QDialog QPushButton {
+    background-color: #FCFBF8;
+    border-color: #BECFC6;
+}
+
+QMainWindow[emeraldShell="true"] QDialog QPushButton:hover {
+    background-color: #E8EDE8;
+    border-color: #A8BFB2;
+}
+
+QMainWindow[emeraldShell="true"] QDialog QLineEdit,
+QMainWindow[emeraldShell="true"] QDialog QTextEdit,
+QMainWindow[emeraldShell="true"] QDialog QComboBox {
+    background-color: #FCFBF8;
+    border-color: #BECFC6;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QMainWindow[emeraldShell="true"] QDialog QLineEdit:focus,
+QMainWindow[emeraldShell="true"] QDialog QTextEdit:focus,
+QMainWindow[emeraldShell="true"] QDialog QComboBox:focus {
+    border-color: #1F6F54;
+}
+
+QMainWindow[emeraldShell="true"] QDialog QPushButton[variant="primary"],
+QMainWindow[emeraldShell="true"] QDialog QPushButton[variant="success"],
+QMainWindow[emeraldShell="true"] QDialog QPushButton[variant="teal"] {
+    background-color: #1F6F54;
+    color: #F5F4F0;
+    border-color: #1F6F54;
+}
+
+QMainWindow[emeraldShell="true"] QDialog QPushButton[variant="primary"]:hover,
+QMainWindow[emeraldShell="true"] QDialog QPushButton[variant="success"]:hover,
+QMainWindow[emeraldShell="true"] QDialog QPushButton[variant="teal"]:hover {
+    background-color: #185E46;
+}
+
+QMainWindow[emeraldShell="true"] QDialog QPushButton[variant="danger"] {
+    background-color: #D9B061;
+    color: #302517;
+    border-color: #B58C45;
+}
+
+QMainWindow[emeraldShell="true"] QDialog QPushButton[variant="danger"]:hover {
+    background-color: #E4BF76;
+}
+
+QMainWindow[emeraldShell="true"] QDialog QPushButton:disabled {
+    background-color: #E8EDE8;
+    color: #52685B;
+    border-color: #BECFC6;
+}
+
+QMainWindow[emeraldShell="true"] QScrollBar::handle {
+    background-color: #AEC4B8;
+}
+
+QMainWindow[emeraldShell="true"] QScrollBar::handle:hover {
+    background-color: #7F9E8E;
 }
 
 /* ======================== CARDS & CONTAINERS ======================== */

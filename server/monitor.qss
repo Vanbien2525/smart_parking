@@ -1,0 +1,94 @@
+QMainWindow#ServerMonitor, QWidget#MonitorSurface {
+    background: #0B1220;
+    color: #E3ECFC;
+    font: 10pt "Segoe UI";
+}
+QLabel, QCheckBox { color: #C5D1E8; font-family: "Segoe UI"; }
+QLabel#MonitorBrand { color: #74A5FF; font: 700 10pt "Segoe UI"; }
+QLabel#MonitorTitle { color: #F2F6FF; font: 700 24pt "Segoe UI"; }
+QLabel#ListenerState {
+    background: #142C30;
+    border: 1px solid #285050;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-weight: 700;
+}
+QFrame#MonitorMetric, QFrame#MonitorPanel {
+    background: #111D30;
+    border: 1px solid #263957;
+    border-radius: 11px;
+}
+QLabel#MetricCaption { color: #B6C5E1; font-size: 10pt; font-weight: 600; }
+QLabel#MetricValue { color: #EAF2FF; font: 700 19pt "Consolas"; }
+QLabel#MetricNote { color: #A7B9D6; font-size: 9pt; }
+QLabel#PanelTitle { color: #EEF4FF; font: 700 12pt "Segoe UI"; }
+QPushButton, QComboBox {
+    background: #1A2B46;
+    color: #E4EDFF;
+    border: 1px solid #3A5278;
+    border-radius: 8px;
+    padding: 6px 12px;
+    font: 600 10pt "Segoe UI";
+}
+QPushButton:hover, QComboBox:hover { background: #233A60; border-color: #6088CF; }
+QPushButton:pressed { background: #101E33; }
+QPushButton#StopServerButton { color: #FFC1C9; background: #382032; border-color: #744251; }
+QPushButton#StopServerButton:hover { background: #522A3C; border-color: #B56676; }
+QPushButton#StopServerButton:disabled { color: #8C9BB1; background: #192335; border-color: #35445B; }
+QComboBox[packetCombo="true"] { padding-right: 30px; }
+QComboBox[packetCombo="true"]::drop-down {
+    subcontrol-origin: border;
+    subcontrol-position: center right;
+    width: 30px;
+    border: none;
+    background: transparent;
+}
+QComboBox[packetCombo="true"]::down-arrow { image: none; width: 0; height: 0; }
+QComboBox QAbstractItemView {
+    color: #E4EDFF;
+    background: #142238;
+    selection-background-color: #284766;
+    border: 1px solid #3A5278;
+}
+QCheckBox { spacing: 7px; padding-left: 5px; }
+QTableWidget#PacketTable {
+    background: #10192A;
+    alternate-background-color: #142034;
+    color: #E3ECFC;
+    border: 1px solid #263957;
+    border-radius: 6px;
+    outline: 0;
+    font: 10pt "Segoe UI";
+}
+/* Qt adds a 3px inset to item text. Keep its left edge aligned with the header. */
+QTableWidget#PacketTable::item { padding: 0 7px 0 4px; }
+QTableWidget#PacketTable::item:selected { background: #253D60; }
+QHeaderView::section {
+    background: #1D2D47;
+    color: #C9D7EF;
+    border: none;
+    border-bottom: 1px solid #354A6B;
+    padding: 8px 7px;
+    font: 600 9pt "Segoe UI";
+}
+QLabel#RequestTitle { color: #67DDF2; font-size: 10pt; font-weight: 700; }
+QLabel#ResponseTitle { color: #6DE5AC; font-size: 10pt; font-weight: 700; }
+QPlainTextEdit#PacketDetails {
+    background: #0E1728;
+    color: #D6E3F9;
+    selection-background-color: #30496F;
+    border: 1px solid #263957;
+    border-radius: 6px;
+    padding: 6px;
+}
+QSplitter::handle { background: #0B1220; height: 10px; }
+QSplitter::handle:hover { background: #30496F; }
+QScrollBar:vertical { background: #142034; width: 10px; }
+QScrollBar:horizontal { background: #142034; height: 10px; }
+QScrollBar::handle { background: #40587F; border-radius: 4px; min-height: 24px; min-width: 24px; }
+QScrollBar::handle:hover { background: #6784B3; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+QStatusBar { background: #0B1220; color: #A7B9D6; font: 9pt "Segoe UI"; }
+QStatusBar QLabel { color: #A7B9D6; }
+QToolTip { background: #192940; border: 1px solid #435C80; color: #EAF2FF; padding: 5px; }

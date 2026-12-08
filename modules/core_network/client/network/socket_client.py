@@ -3,18 +3,19 @@
 Duy trì 1 kết nối TCP duy nhất mỗi Client:
 - Reader QThread đọc frame liên tục, phân tách RESPONSE (đánh thức hàm call() đồng bộ)
   và PUSH (phát Signal push_received lên Qt Main Thread).
-- QTimer mỗi 15.000ms gửi system.ping ngầm để duy trì heartbeat & đo độ trễ.
 """
 
 import os
 import socket
 import threading
-import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Dict, Optional
+from uuid import uuid4
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QThread, Signal, Slot
 
-from modules.core_network.shared.protocol import Actions, MsgType, make_request, recv_frame, send_frame
+from modules.core_network.shared.protocol import MsgType, enable_tcp_keepalive, make_request, recv_frame, send_frame
 
 
 class _SocketReaderThread(QThread):
@@ -63,9 +64,6 @@ class SocketClient(QObject):
 
     push_received = Signal(str, dict)
     connection_state_changed = Signal(bool, str)
-    latency_updated = Signal(int)
-
-    DEFAULT_PING_INTERVAL_MS = 15_000
 
     def __init__(
         self,
@@ -82,20 +80,13 @@ class SocketClient(QObject):
         self._pending_lock = threading.Lock()
         self._pending_events: Dict[str, threading.Event] = {}
         self._pending_responses: Dict[str, Dict[str, Any]] = {}
+        self._initial_page_group: ContextVar[str | None] = ContextVar("initial_page_group", default=None)
 
         self._reader_thread: Optional[_SocketReaderThread] = None
         self._connected = False
-        self._last_latency_ms: Optional[int] = None
-
-        self._ping_timer = QTimer(self)
-        self._ping_timer.setInterval(self.DEFAULT_PING_INTERVAL_MS)
-        self._ping_timer.timeout.connect(self._send_heartbeat_async)
 
     def is_connected(self) -> bool:
         return self._connected and self._sock is not None
-
-    def last_latency_ms(self) -> Optional[int]:
-        return self._last_latency_ms
 
     def connect_to_server(
         self,
@@ -103,7 +94,7 @@ class SocketClient(QObject):
         port: Optional[int] = None,
         timeout: float = 5.0,
     ) -> bool:
-        """Thiết lập kết nối TCP tới Server và khởi chạy Reader QThread + Ping QTimer."""
+        """Thiết lập kết nối TCP tới Server và khởi chạy Reader QThread."""
         self.disconnect()
         if host:
             self.host = host
@@ -113,6 +104,7 @@ class SocketClient(QObject):
         try:
             sock = socket.create_connection((self.host, self.port), timeout=timeout)
             sock.settimeout(None)
+            enable_tcp_keepalive(sock)
         except OSError as exc:
             self._connected = False
             self.connection_state_changed.emit(False, f"Không kết nối được {self.host}:{self.port} ({exc})")
@@ -125,16 +117,11 @@ class SocketClient(QObject):
         self._reader_thread.disconnected.connect(self._on_reader_disconnected)
         self._reader_thread.start()
 
-        # Chỉ start QTimer khi đang ở trong thread có Qt event loop
-        if QThread.currentThread() == self.thread():
-            self._ping_timer.start()
-
         self.connection_state_changed.emit(True, f"Đã kết nối {self.host}:{self.port}")
         return True
 
-    def disconnect(self) -> None:
+    def disconnect(self, reason: str = "Đã ngắt kết nối.") -> None:
         """Đóng kết nối TCP và đánh thức mọi request đang chờ."""
-        self._ping_timer.stop()
         was_connected = self._connected
         self._connected = False
 
@@ -157,21 +144,21 @@ class SocketClient(QObject):
             self._reader_thread.wait(1500)
             self._reader_thread = None
 
-        self._fail_all_pending("Đã đóng kết nối tới máy chủ.")
+        self._fail_all_pending(reason)
         if was_connected:
-            self.connection_state_changed.emit(False, "Đã ngắt kết nối.")
+            self.connection_state_changed.emit(False, reason)
 
     def _fail_all_pending(self, reason: str) -> None:
         with self._pending_lock:
             for req_id, evt in self._pending_events.items():
-                self._pending_responses[req_id] = {
+                self._pending_responses.setdefault(req_id, {
                     "msg_type": MsgType.RESPONSE,
                     "request_id": req_id,
                     "ok": False,
                     "data": None,
                     "error": reason,
                     "error_code": "DISCONNECTED",
-                }
+                })
                 evt.set()
 
     def handle_incoming_frame(self, frame: Dict[str, Any]) -> None:
@@ -189,12 +176,18 @@ class SocketClient(QObject):
             data = frame.get("data")
             self.push_received.emit(event, data if isinstance(data, dict) else {})
 
+    @Slot(str)
     def _on_reader_disconnected(self, reason: str) -> None:
-        self._ping_timer.stop()
-        self._connected = False
-        self._sock = None
-        self._fail_all_pending(reason)
-        self.connection_state_changed.emit(False, reason)
+        if self.sender() is self._reader_thread:
+            self.disconnect(reason)
+
+    @contextmanager
+    def initial_page_load(self):
+        token = self._initial_page_group.set(uuid4().hex)
+        try:
+            yield
+        finally:
+            self._initial_page_group.reset(token)
 
     def call(
         self,
@@ -214,6 +207,8 @@ class SocketClient(QObject):
             }
 
         req = make_request(action, payload)
+        if group := self._initial_page_group.get():
+            req["initial_page_group"] = group
         req_id = req["request_id"]
         event = threading.Event()
 
@@ -266,21 +261,3 @@ class SocketClient(QObject):
         if not resp.get("ok"):
             raise RuntimeError(resp.get("error") or f"Yêu cầu '{action}' thất bại.")
         return resp.get("data")
-
-    def ping_once(self, timeout: float = 5.0) -> Optional[int]:
-        """Gửi một gói system.ping và trả về độ trễ tính bằng mili-giây."""
-        if not self.is_connected():
-            return None
-        started = time.perf_counter()
-        resp = self.call(Actions.PING, {}, timeout=timeout)
-        if not resp.get("ok"):
-            return None
-        elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
-        self._last_latency_ms = elapsed_ms
-        self.latency_updated.emit(elapsed_ms)
-        return elapsed_ms
-
-    def _send_heartbeat_async(self) -> None:
-        if not self.is_connected():
-            return
-        threading.Thread(target=self.ping_once, daemon=True, name="SocketPingWorker").start()

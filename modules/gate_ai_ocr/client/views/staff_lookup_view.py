@@ -1,19 +1,22 @@
 """Màn hình 2.5.1–2.5.3 Tra cứu Phương tiện tại chốt bảo vệ kèm lịch sử ảnh cổng vào/ra (Thành viên 5: Ny)."""
 
 import base64
-from modules.gate_ai_ocr.client.controllers.staff_lookup import StaffLookupController
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QFormLayout,
+    QFrame,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
-    QSplitter,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -21,12 +24,40 @@ from PySide6.QtWidgets import (
 )
 
 from modules.core_network.client.network.socket_client import SocketClient
-from modules.monitoring_notify_stats.client.theme.components import SectionCard, StatusBadge, set_button_variant, style_table
-from modules.monitoring_notify_stats.client.theme.tokens import Colors, Fonts
 from modules.core_network.shared.constants import VehicleTypes
+from modules.gate_ai_ocr.client.controllers.staff_lookup import StaffLookupController
+from modules.gate_ai_ocr.client.views.gate_theme import GatePage
+from modules.monitoring_notify_stats.client.theme.components import set_button_variant, style_table
+from modules.monitoring_notify_stats.client.theme.resident_media import profile_icon, vehicle_icon
+from modules.monitoring_notify_stats.client.theme.role_shell import emerald_card
 
 
-class StaffLookupView(QWidget):
+def _format_lookup_time(value: str) -> str:
+    if not value:
+        return "-"
+    try:
+        return datetime.fromisoformat(value).strftime("%H:%M:%S %d/%m/%Y")
+    except ValueError:
+        return value
+
+
+def _configure_lookup_table(table: QTableWidget) -> None:
+    style_table(table)
+    table.setWordWrap(False)
+    table.setTextElideMode(Qt.TextElideMode.ElideNone)
+    table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+    header = table.horizontalHeader()
+    header.setStretchLastSection(False)
+    header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+
+
+def _status_item(text: str, color: str) -> QTableWidgetItem:
+    item = QTableWidgetItem(text)
+    item.setForeground(QColor(color))
+    return item
+
+
+class StaffLookupView(GatePage):
     """Màn hình 2.5.1–2.5.3: Tra cứu biển số, trạng thái trong/ngoài bãi và ảnh vào/ra."""
 
     def __init__(
@@ -35,6 +66,7 @@ class StaffLookupView(QWidget):
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("StaffLookup")
         self.controller = StaffLookupController(self, socket_client)
         self._items: List[Dict[str, Any]] = []
         self._current_history: List[Dict[str, Any]] = []
@@ -45,22 +77,10 @@ class StaffLookupView(QWidget):
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(14)
 
-        # Header & Bộ lọc 2.5.1
-        header = QHBoxLayout()
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        lbl_title = QLabel("Tra cứu Phương tiện & Ảnh Cổng Vào/Ra (2.5)")
-        lbl_title.setStyleSheet(
-            f"font-family: {Fonts.HEADING_FAMILY}; font-size: 21px; font-weight: 700; color: {Colors.TEXT_PRIMARY};"
-        )
-        self.lbl_sub = QLabel("Tìm tức thì xe Cư dân & Vãng lai theo biển số, vị trí đỗ và lịch sử vào/ra")
-        self.lbl_sub.setStyleSheet(f"font-size: 12.5px; color: {Colors.TEXT_MUTED};")
-        title_col.addWidget(lbl_title)
-        title_col.addWidget(self.lbl_sub)
-        header.addLayout(title_col, 1)
-        root.addLayout(header)
-
-        filter_bar = QHBoxLayout()
+        filter_panel = QFrame()
+        filter_panel.setObjectName("LookupFilters")
+        filter_bar = QHBoxLayout(filter_panel)
+        filter_bar.setContentsMargins(12, 10, 12, 10)
         filter_bar.setSpacing(10)
         self.txt_search = QLineEdit()
         self.txt_search.setPlaceholderText("Nhập biển số cần tìm (VD: 51H-888.99 hoặc 88899)...")
@@ -85,96 +105,84 @@ class StaffLookupView(QWidget):
         set_button_variant(self.btn_search, "primary", "md")
         self.btn_search.clicked.connect(self.controller.refresh_data)
         filter_bar.addWidget(self.btn_search)
-        root.addLayout(filter_bar)
+        root.addWidget(filter_panel)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(12)
+        panels = QHBoxLayout()
+        panels.setSpacing(16)
 
         # Cột trái: Bảng danh sách phương tiện (2.5.2)
-        list_card = SectionCard(
-            title="2.5.2 Danh sách phương tiện & Trạng thái hiện tại",
-            subtitle="Chọn một phương tiện để xem thông tin liên hệ và lịch sử vào/ra kèm ảnh",
-        )
-        self.tbl_vehicles = QTableWidget(0, 6)
+        list_card = emerald_card("Danh sách phương tiện", vehicle_icon())
+        self.tbl_vehicles = QTableWidget(0, 7)
         self.tbl_vehicles.setHorizontalHeaderLabels(
-            ["Biển số", "Loại xe", "Phân loại", "Trạng thái", "Vị trí / Khu vực", "Vào gần nhất"]
+            ["Biển số", "Loại xe", "Phân loại", "Trạng thái", "Vị trí / Khu vực", "Vào gần nhất", "Ra gần nhất"]
         )
-        style_table(self.tbl_vehicles)
+        _configure_lookup_table(self.tbl_vehicles)
         self.tbl_vehicles.itemSelectionChanged.connect(self._on_vehicle_selected)
         list_card.body_layout.addWidget(self.tbl_vehicles, 1)
-        splitter.addWidget(list_card)
+        panels.addWidget(list_card, 58)
 
         # Cột phải: Chi tiết + Lịch sử lượt gửi + Ảnh cổng vào/ra (2.5.3)
-        detail_card = SectionCard(
-            title="2.5.3 Chi tiết chủ xe & Lịch sử vào/ra kèm ảnh chụp cổng",
-            subtitle="Click vào một lượt vào/ra bên dưới để xem lại ảnh chụp cổng vào và cổng ra",
-        )
-        form = QFormLayout()
+        detail_card = emerald_card("Chủ xe & lượt ra/vào", profile_icon())
+        details = QFrame()
+        details.setObjectName("LookupDetails")
+        form = QFormLayout(details)
+        form.setContentsMargins(12, 10, 12, 10)
         form.setSpacing(6)
         self.lbl_d_plate = QLabel("-")
-        self.lbl_d_plate.setStyleSheet(f"font-family: {Fonts.MONO_FAMILY}; font-size: 16px; font-weight: 800;")
+        self.lbl_d_plate.setObjectName("LookupPlate")
         self.lbl_d_owner = QLabel("-")
         self.lbl_d_phone = QLabel("-")
         self.lbl_d_slot = QLabel("-")
+        for value in (self.lbl_d_plate, self.lbl_d_owner, self.lbl_d_phone, self.lbl_d_slot):
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setWordWrap(True)
         form.addRow("Biển số:", self.lbl_d_plate)
         form.addRow("Chủ xe / Phân loại:", self.lbl_d_owner)
         form.addRow("Liên hệ:", self.lbl_d_phone)
         form.addRow("Vị trí / Khu vực:", self.lbl_d_slot)
-        detail_card.body_layout.addLayout(form)
+        detail_card.body_layout.addWidget(details)
 
         self.tbl_history = QTableWidget(0, 5)
         self.tbl_history.setHorizontalHeaderLabels(
             ["Mã lượt", "Giờ vào", "Giờ ra", "Trạng thái", "Tiền thu"]
         )
-        style_table(self.tbl_history)
+        _configure_lookup_table(self.tbl_history)
         self.tbl_history.itemSelectionChanged.connect(self._on_history_selected)
         detail_card.body_layout.addWidget(self.tbl_history, 1)
 
         img_row = QHBoxLayout()
         img_row.setSpacing(10)
 
-        in_col = QVBoxLayout()
-        lbl_in_t = QLabel("Ảnh cổng vào")
-        lbl_in_t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_in_t.setStyleSheet(f"font-size: 11.5px; font-weight: 700; color: {Colors.TEXT_SECONDARY};")
         self.lbl_img_in = QLabel("Chưa có ảnh vào")
-        self.lbl_img_in.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_img_in.setMinimumSize(180, 120)
-        self.lbl_img_in.setStyleSheet(
-            f"background-color: {Colors.BG_APP}; color: {Colors.TEXT_MUTED}; "
-            f"border: 1px solid {Colors.BORDER}; border-radius: 8px; font-size: 11px;"
-        )
-        in_col.addWidget(lbl_in_t)
-        in_col.addWidget(self.lbl_img_in)
-        img_row.addLayout(in_col, 1)
-
-        out_col = QVBoxLayout()
-        lbl_out_t = QLabel("Ảnh cổng ra")
-        lbl_out_t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_out_t.setStyleSheet(f"font-size: 11.5px; font-weight: 700; color: {Colors.TEXT_SECONDARY};")
         self.lbl_img_out = QLabel("Chưa có ảnh ra")
-        self.lbl_img_out.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_img_out.setMinimumSize(180, 120)
-        self.lbl_img_out.setStyleSheet(
-            f"background-color: {Colors.BG_APP}; color: {Colors.TEXT_MUTED}; "
-            f"border: 1px solid {Colors.BORDER}; border-radius: 8px; font-size: 11px;"
-        )
-        out_col.addWidget(lbl_out_t)
-        out_col.addWidget(self.lbl_img_out)
-        img_row.addLayout(out_col, 1)
+        for title, preview in (("Ảnh cổng vào", self.lbl_img_in), ("Ảnh cổng ra", self.lbl_img_out)):
+            column = QVBoxLayout()
+            caption = QLabel(title)
+            caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            caption.setProperty("class", "GateSectionTitle")
+            preview.setObjectName("GatePhoto")
+            preview.setAccessibleName(title)
+            preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            preview.setFixedHeight(132)
+            column.addWidget(caption)
+            column.addWidget(preview)
+            img_row.addLayout(column, 1)
 
         detail_card.body_layout.addLayout(img_row)
-        splitter.addWidget(detail_card)
-        splitter.setSizes([580, 480])
-        root.addWidget(splitter, 1)
+        panels.addWidget(detail_card, 48)
+        root.addLayout(panels, 1)
 
     def refresh_data(self) -> None:
         return self.controller.refresh_data()
 
     def apply_lookup_data(self, data: Dict[str, Any]) -> None:
+        old_vehicle = self.tbl_vehicles.currentRow()
+        plate = self._items[old_vehicle].get("bien_so_xe") if 0 <= old_vehicle < len(self._items) else None
+        old_turn = self.tbl_history.currentRow()
+        stay_id = self._current_history[old_turn].get("ma_luot_gui") if 0 <= old_turn < len(self._current_history) else None
         items = list(data.get("items") or [])
         self._items = items
-        self.lbl_sub.setText(f"Tìm thấy {len(items)} phương tiện phù hợp")
 
         self.tbl_vehicles.blockSignals(True)
         self.tbl_vehicles.setRowCount(len(items))
@@ -185,21 +193,21 @@ class StaffLookupView(QWidget):
             self.tbl_vehicles.setItem(i, 0, QTableWidgetItem(str(item.get("bien_so_xe") or "")))
             self.tbl_vehicles.setItem(i, 1, QTableWidgetItem(vtype))
             self.tbl_vehicles.setItem(i, 2, QTableWidgetItem(str(item.get("phan_loai_text") or "")))
-            self.tbl_vehicles.setCellWidget(
-                i,
-                3,
-                StatusBadge(
-                    "Đang trong bãi" if in_yard else "Ngoài bãi",
-                    "danger" if in_yard else "neutral",
-                ),
-            )
+            status = _status_item("Đang trong bãi", "#1F6F54") if in_yard else _status_item("Ngoài bãi", "#465E52")
+            self.tbl_vehicles.setItem(i, 3, status)
             self.tbl_vehicles.setItem(i, 4, QTableWidgetItem(slot_txt))
-            self.tbl_vehicles.setItem(i, 5, QTableWidgetItem(str(item.get("thoi_gian_vao_gan_nhat") or "-")))
+            history = item.get("history") or []
+            for column, field in ((5, "thoi_gian_vao"), (6, "thoi_gian_ra")):
+                value = item.get(f"{field}_gan_nhat") or next((turn[field] for turn in history if turn.get(field)), "")
+                self.tbl_vehicles.setItem(i, column, QTableWidgetItem(_format_lookup_time(str(value))))
         self.tbl_vehicles.blockSignals(False)
+        self.tbl_vehicles.resizeColumnsToContents()
 
         if items:
-            self.tbl_vehicles.selectRow(0)
-            self._show_vehicle_detail(items[0])
+            row = next((i for i, item in enumerate(items) if item.get("bien_so_xe") == plate), 0)
+            with QSignalBlocker(self.tbl_vehicles):
+                self.tbl_vehicles.selectRow(row)
+            self._show_vehicle_detail(items[row], stay_id if items[row].get("bien_so_xe") == plate else None)
         else:
             self._clear_detail()
 
@@ -220,7 +228,7 @@ class StaffLookupView(QWidget):
         if 0 <= row < len(self._items):
             self._show_vehicle_detail(self._items[row])
 
-    def _show_vehicle_detail(self, item: Dict[str, Any]) -> None:
+    def _show_vehicle_detail(self, item: Dict[str, Any], stay_id: Optional[str] = None) -> None:
         self.lbl_d_plate.setText(str(item.get("bien_so_xe") or "-"))
         owner_txt = str(item.get("ho_ten_chu_xe") or "-")
         if item.get("ma_can_ho"):
@@ -237,19 +245,22 @@ class StaffLookupView(QWidget):
         for i, t in enumerate(turns):
             st = str(t.get("trang_thai") or "")
             self.tbl_history.setItem(i, 0, QTableWidgetItem(str(t.get("ma_luot_gui") or "-")))
-            self.tbl_history.setItem(i, 1, QTableWidgetItem(str(t.get("thoi_gian_vao") or "-")))
-            self.tbl_history.setItem(i, 2, QTableWidgetItem(str(t.get("thoi_gian_ra") or "Đang gửi")))
-            self.tbl_history.setCellWidget(
-                i,
-                3,
-                StatusBadge("Đang gửi" if st == "dang_gui" else "Đã ra bãi", "warning" if st == "dang_gui" else "success"),
-            )
-            self.tbl_history.setItem(i, 4, QTableWidgetItem(f"{int(float(t.get('tien_thu') or 0)):,} đ"))
+            self.tbl_history.setItem(i, 1, QTableWidgetItem(_format_lookup_time(str(t.get("thoi_gian_vao") or ""))))
+            time_out = t.get("thoi_gian_ra")
+            self.tbl_history.setItem(i, 2, QTableWidgetItem(_format_lookup_time(str(time_out)) if time_out else "Đang gửi"))
+            status = _status_item("Đang gửi", "#805619") if st == "dang_gui" else _status_item("Đã ra bãi", "#465E52")
+            self.tbl_history.setItem(i, 3, status)
+            paid = t.get("tien_thu")
+            amount = f"{int(float(paid)):,} đ" if st == "da_ra_bai" and paid is not None else "—"
+            self.tbl_history.setItem(i, 4, QTableWidgetItem(amount))
         self.tbl_history.blockSignals(False)
+        self.tbl_history.resizeColumnsToContents()
 
         if turns:
-            self.tbl_history.selectRow(0)
-            self._show_turn_images(turns[0])
+            row = next((i for i, turn in enumerate(turns) if stay_id and turn.get("ma_luot_gui") == stay_id), 0)
+            with QSignalBlocker(self.tbl_history):
+                self.tbl_history.selectRow(row)
+            self._show_turn_images(turns[row])
         else:
             self.lbl_img_in.clear()
             self.lbl_img_in.setText("Chưa có lịch sử vào")
@@ -273,7 +284,7 @@ class StaffLookupView(QWidget):
             if pix.loadFromData(raw):
                 label.setPixmap(
                     pix.scaled(
-                        label.size(),
+                        label.contentsRect().size(),
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
@@ -285,6 +296,8 @@ class StaffLookupView(QWidget):
         label.setText(empty_text)
 
     def _show_turn_images(self, turn: Dict[str, Any]) -> None:
+        if "anh_vao_base64" not in turn and "anh_ra_base64" not in turn:
+            self.controller.load_turn_images(turn)
         self._render_base64_to_label(
             self.lbl_img_in,
             str(turn.get("anh_vao_base64") or ""),

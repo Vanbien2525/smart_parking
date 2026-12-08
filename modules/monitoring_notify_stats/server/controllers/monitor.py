@@ -1,11 +1,22 @@
 from typing import Any, Dict
-from modules.core_network.server.services.file_logger import FileLogger
-from modules.core_network.server.network.router import Router
+from modules.core_network.server.services.file_logger import FileLogger, _to_date
+from modules.core_network.server.network.router import BusinessError, Router
 from modules.core_network.server.models.session_manager import ClientSession, SessionManager
 from modules.core_network.server.models.state_store import StateStore
 from modules.core_network.shared.constants import Roles
 from modules.core_network.shared.protocol import Actions
 from modules.monitoring_notify_stats.server.models.monitor import ParkingMonitorModel
+
+
+def _statistics_dates(payload: Dict[str, Any]) -> tuple[str, str]:
+    raw_start = str(payload.get("start_date") or "").strip()
+    raw_end = str(payload.get("end_date") or "").strip()
+    start, end = _to_date(raw_start), _to_date(raw_end)
+    if (raw_start and start is None) or (raw_end and end is None):
+        raise BusinessError("Ngày thống kê không hợp lệ.")
+    if start and end and start > end:
+        raise BusinessError("Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.")
+    return start.isoformat() if start else "", end.isoformat() if end else ""
 
 
 class ParkingMonitorController:
@@ -15,25 +26,25 @@ class ParkingMonitorController:
     def stats_vehicle_turns(
         self, _session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
-        start_date = str(payload.get("start_date") or "").strip()
-        end_date = str(payload.get("end_date") or "").strip()
+        start_date, end_date = _statistics_dates(payload)
         ma_khu_vuc = str(payload.get("ma_khu_vuc") or "").strip().upper()
-        return self.model.stats_vehicle_turns(start_date, end_date, ma_khu_vuc)
+        ma_loai_xe = str(payload.get("ma_loai_xe") or "").strip().upper()
+        return self.model.stats_vehicle_turns(start_date, end_date, ma_khu_vuc, ma_loai_xe,
+                                              include_hourly=payload.get("include_hourly") is True)
 
     def stats_resident_vs_visitor(
         self, _session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
-        start_date = str(payload.get("start_date") or "").strip()
-        end_date = str(payload.get("end_date") or "").strip()
+        start_date, end_date = _statistics_dates(payload)
         ma_khu_vuc = str(payload.get("ma_khu_vuc") or "").strip().upper()
         ma_loai_xe = str(payload.get("ma_loai_xe") or "").strip().upper()
-        return self.model.stats_resident_vs_visitor(start_date, end_date, ma_khu_vuc, ma_loai_xe)
+        return self.model.stats_resident_vs_visitor(start_date, end_date, ma_khu_vuc, ma_loai_xe,
+                                                    include_hourly=payload.get("include_hourly") is True)
 
     def stats_revenue(
         self, _session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
-        start_date = str(payload.get("start_date") or "").strip()
-        end_date = str(payload.get("end_date") or "").strip()
+        start_date, end_date = _statistics_dates(payload)
         group_by = str(payload.get("group_by") or "day").strip().lower()
         return self.model.stats_revenue(payload, start_date, end_date, group_by)
 

@@ -2,14 +2,18 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+import logging
 from typing import Any, Callable, Dict, Iterable, Optional, Set
 
 from modules.core_network.server.services.file_logger import FileLogger
 from modules.core_network.server.models.session_manager import ClientSession
-from modules.core_network.shared.constants import LogLevels, Roles
+from modules.core_network.shared.constants import AuthResults, LogLevels, Roles
 from modules.core_network.shared.protocol import Actions, make_response
 
 HandlerFn = Callable[[ClientSession, Dict[str, Any]], Any]
+_LOGGER = logging.getLogger(__name__)
+_ACCOUNT_CHANGES = {Actions.AUTH_CHANGE_PASSWORD, Actions.AUTH_RESET_PASSWORD}
+_AUDIT_TARGET_FIELDS = ("ma_yeu_cau_xe", "ma_yeu_cau_cho", "ma_lich_ca", "ma_thong_bao", "ma_nhan_vien", "ma_hoa_don")
 
 
 class BusinessError(ValueError):
@@ -23,6 +27,13 @@ class RouteEntry:
     allowed_roles: Optional[Set[str]]
     is_mutation: bool
     require_auth: bool
+
+    def role_error(self, role: Optional[str]) -> Optional[str]:
+        if role == Roles.ADMIN.value and self.is_mutation:
+            return "ADMIN_READ_ONLY"
+        if self.allowed_roles is not None and role not in self.allowed_roles:
+            return "FORBIDDEN"
+        return None
 
 
 class Router:
@@ -70,8 +81,17 @@ class Router:
     def has_action(self, action: str) -> bool:
         return action in self._routes
 
+    def is_mutation(self, action: str) -> bool:
+        route = self._routes.get(action)
+        return bool(route and route.is_mutation)
+
     def list_actions(self) -> list[str]:
         return sorted(self._routes.keys())
+
+    def allows_role(self, action: str, role: str) -> bool:
+        """Kiểm tra quyền theo vai trò, trước các điều kiện riêng của từng nghiệp vụ."""
+        route = self._routes.get(action)
+        return route is not None and route.role_error(role) is None
 
     def dispatch(
         self,
@@ -81,6 +101,39 @@ class Router:
         request_id: str,
     ) -> Dict[str, Any]:
         """Kiểm tra quyền và thực thi handler tương ứng với `action`."""
+        if self._file_logger is None:
+            return self._dispatch(session, action, payload, request_id)
+        with self._file_logger.request_context(session, action, request_id) as written:
+            response = self._dispatch(session, action, payload, request_id)
+            if self.is_mutation(action) or action in _ACCOUNT_CHANGES:
+                recorded = {"audit", "auth"} if response["ok"] else {"audit", "auth", "error"}
+                if recorded.isdisjoint(written):
+                    self._record_unlogged_action(session, action, payload, response)
+            return response
+
+    def _record_unlogged_action(self, session, action, payload, response) -> None:
+        target = None
+        if isinstance(payload, dict):
+            target = next((payload[key] for key in _AUDIT_TARGET_FIELDS if type(payload.get(key)) is int), None)
+        success = response["ok"]
+        try:
+            self._file_logger.log_audit(
+                ma_tai_khoan=session.ma_tai_khoan,
+                ten_dang_nhap=session.ten_dang_nhap or "",
+                vai_tro=session.vai_tro or "",
+                loai_thao_tac=action,
+                doi_tuong=action.partition(".")[0],
+                ma_doi_tuong=target,
+                ket_qua=AuthResults.THANH_CONG if success else AuthResults.THAT_BAI,
+                noi_dung=None if success else str(response.get("error") or "Thao tác thất bại.")[:300],
+                muc_do=LogLevels.INFO if success else LogLevels.WARN,
+            )
+        except OSError:
+            _LOGGER.exception("Không ghi được nhật ký thao tác của Server")
+
+    def _dispatch(
+        self, session: ClientSession, action: str, payload: Optional[Dict[str, Any]], request_id: str,
+    ) -> Dict[str, Any]:
         route = self._routes.get(action)
         if route is None:
             return make_response(
@@ -99,7 +152,8 @@ class Router:
             )
 
         # Quy tắc bất biến: Admin tuyệt đối chỉ xem, chặn mọi thao tác ghi/thay đổi dữ liệu
-        if session.vai_tro == Roles.ADMIN.value and route.is_mutation:
+        role_error = route.role_error(session.vai_tro)
+        if role_error == "ADMIN_READ_ONLY":
             if self._file_logger is not None:
                 self._file_logger.log_error(
                     noi_dung=f"Chặn thao tác ghi từ Admin '{session.ten_dang_nhap}' vào action '{action}'",
@@ -115,7 +169,7 @@ class Router:
                 error_code="ADMIN_READ_ONLY",
             )
 
-        if route.allowed_roles is not None and session.vai_tro not in route.allowed_roles:
+        if role_error == "FORBIDDEN":
             return make_response(
                 request_id,
                 ok=False,
@@ -139,7 +193,7 @@ class Router:
                 request_id,
                 ok=False,
                 error=str(exc),
-                error_code="BAD_REQUEST",
+                error_code=getattr(exc, "error_code", "BAD_REQUEST"),
             )
         except Exception as exc:
             if self._file_logger is not None:

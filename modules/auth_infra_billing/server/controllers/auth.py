@@ -1,4 +1,5 @@
-from typing import Any, Dict, Optional
+from datetime import datetime
+from typing import Any, Callable, Dict, Optional
 from modules.core_network.server.services.file_logger import FileLogger
 from modules.core_network.server.services.otp_service import OTPService
 from modules.core_network.server.network.router import Router
@@ -79,13 +80,17 @@ class AuthHRController:
         return self.model.create_staff(session, payload, ma_nhan_vien_code, ho_ten, so_cccd, so_dien_thoai)
 
     def list_staff(
-        self, _session: ClientSession, payload: Dict[str, Any]
+        self, session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
         keyword = str(payload.get("keyword") or payload.get("ho_ten") or "").strip()
         ma_nhan_vien_code = str(payload.get("ma_nhan_vien_code") or "").strip()
         chuc_vu = str(payload.get("chuc_vu") or "").strip()
         trang_thai = str(payload.get("trang_thai") or "").strip()
-        return self.model.list_staff(keyword, ma_nhan_vien_code, chuc_vu, trang_thai)
+        exclude_account = session.ma_tai_khoan if session.vai_tro == Roles.QUAN_LY.value else None
+        return self.model.list_staff(keyword, ma_nhan_vien_code, chuc_vu, trang_thai, exclude_account=exclude_account)
+
+    def get_staff(self, _session: ClientSession, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.model.get_staff(payload.get("ma_nhan_vien"))
 
     def update_staff(
         self, session: ClientSession, payload: Dict[str, Any]
@@ -121,6 +126,7 @@ class AuthHRController:
             raw_so_dien_thoai=payload.get("so_dien_thoai"),
             raw_email=payload.get("email"),
             raw_dia_chi=payload.get("dia_chi"),
+            avatar=payload.get("anh_dai_dien"),
         )
 
     def deactivate_resident(
@@ -150,6 +156,8 @@ def register_auth_hr_routes(
     file_logger: FileLogger,
     otp_service: Optional[OTPService] = None,
     db_provider: Any = None,
+    *,
+    staff_shift_starter: Optional[Callable[[Any, int, datetime], Optional[Dict[str, Any]]]] = None,
 ) -> AuthHRModel:
     """Đăng ký các route Xác thực, OTP và Quản lý Nhân sự lên Router."""
     model = AuthHRModel(
@@ -157,6 +165,7 @@ def register_auth_hr_routes(
         file_logger=file_logger,
         otp_service=otp_service,
         db_provider=db_provider,
+        staff_shift_starter=staff_shift_starter,
     )
     controller = AuthHRController(model)
     router.register(
@@ -267,6 +276,13 @@ def register_auth_hr_routes(
     router.register(
         Actions.HR_LIST_STAFF,
         controller.list_staff,
+        allowed_roles=[Roles.QUAN_LY.value, Roles.ADMIN.value],
+        is_mutation=False,
+        require_auth=True,
+    )
+    router.register(
+        Actions.HR_GET_STAFF,
+        controller.get_staff,
         allowed_roles=[Roles.QUAN_LY.value, Roles.ADMIN.value],
         is_mutation=False,
         require_auth=True,

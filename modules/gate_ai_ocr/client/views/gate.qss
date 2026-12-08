@@ -1,0 +1,193 @@
+QLabel, QPushButton, QRadioButton, QComboBox, QAbstractItemView {
+    font-family: "Times New Roman";
+    font-size: 15px;
+}
+
+QLabel {
+    color: #24392F;
+}
+
+QFrame#SectionCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QLabel.CardTitle, QLabel.GateSectionTitle {
+    color: #1F6F54;
+    font-weight: 700;
+}
+
+QLabel.CardTitle {
+    font-size: 17px;
+}
+
+QLabel#StaffCameraViewport {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 0.35, y2: 1,
+        stop: 0 #E8EDE8, stop: 1 #D8E4DF);
+    border: 1px dashed #96AEA1;
+    border-radius: 10px;
+    color: #465E52;
+}
+
+QFrame#GateRecognition, QFrame#GateBarrier, QFrame#GateResult, QFrame#GatePaymentPanel {
+    background-color: #F0F3EF;
+    border: 1px solid #BECFC6;
+    border-radius: 10px;
+}
+
+QLabel#GatePhoto {
+    background-color: #F5F4F0;
+    border: 1px dashed #A8BFB2;
+    border-radius: 8px;
+    color: #465E52;
+    font-size: 13px;
+}
+
+QLabel#GatePlate {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    color: #1F6F54;
+    font-size: 27px;
+    font-weight: 700;
+    padding: 4px 10px;
+}
+
+QFrame#GateResult[gateState="registered"] {
+    background-color: #D8E4DF;
+    border-color: #A8BFB2;
+}
+
+QFrame#GateResult[gateState="visitor"] {
+    background-color: #F3E7CB;
+    border-color: #D9B061;
+}
+
+QFrame#GateResult[gateState="blocked"] {
+    background-color: #F4D8D4;
+    border-color: #DDA49C;
+}
+
+QLabel#GateResultTitle {
+    color: #1F6F54;
+    font-weight: 700;
+}
+
+QLabel#GateResultTitle[gateState="visitor"] {
+    color: #694515;
+}
+
+QLabel#GateResultTitle[gateState="blocked"] {
+    color: #842F2B;
+}
+
+QLabel#GateResultDescription, QLabel#GateFeeFormula {
+    color: #465E52;
+}
+
+QComboBox {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    color: #24392F;
+}
+
+QComboBox:focus {
+    border-color: #1F6F54;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #FCFBF8;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QFrame#GateFeePanel {
+    background-color: #D8E4DF;
+    border: 1px solid #A8BFB2;
+    border-radius: 10px;
+}
+
+QLabel#GateFeeCaption {
+    color: #465E52;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#GateFeeAmount {
+    color: #1F6F54;
+    font-size: 29px;
+    font-weight: 700;
+}
+
+QFrame#GatePaymentPanel QRadioButton::indicator {
+    width: 12px;
+    height: 12px;
+    border: 1px solid #819B8C;
+    border-radius: 7px;
+    background-color: #FCFBF8;
+}
+
+QFrame#GatePaymentPanel QRadioButton::indicator:checked {
+    background-color: #1F6F54;
+    border-color: #1F6F54;
+}
+
+QScrollArea#GateDetailsScroll {
+    background-color: transparent;
+    border: none;
+}
+
+QPushButton#GateOpen {
+    background-color: #D9B061;
+    border: 1px solid #B58C45;
+    color: #302517;
+}
+
+QPushButton#GateOpen:hover {
+    background-color: #E4BF76;
+}
+
+QPushButton#GateOpen:pressed {
+    background-color: #CDA258;
+}
+
+QPushButton#GateOpen:focus {
+    border-color: #805619;
+}
+
+QPushButton#GateOpen:disabled {
+    background-color: #EAEBE5;
+    border-color: #CDD6CB;
+    color: #58685E;
+}
+
+QWidget#StaffLookup QLineEdit, QWidget#StaffLookup QHeaderView {
+    font-family: "Times New Roman";
+    font-size: 15px;
+}
+
+QFrame#LookupFilters {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-radius: 12px;
+}
+
+QFrame#LookupDetails {
+    background-color: #F0F3EF;
+    border: 1px solid #BECFC6;
+    border-left: 3px solid #D9B061;
+    border-radius: 9px;
+}
+
+QLabel#LookupPlate {
+    color: #1F6F54;
+    font-size: 23px;
+    font-weight: 700;
+}
+
+QWidget#StaffLookup QTableWidget {
+    background-color: transparent;
+    border-color: #BECFC6;
+}

@@ -1,33 +1,66 @@
-"""Giao diện Quản lý Duyệt Phương tiện (1.4.1–1.4.4) & Mua thêm / Thu hồi Chỗ đỗ (1.4.15–1.4.19).
+"""Danh sách yêu cầu phương tiện và mua thêm chỗ đỗ."""
 
-Hỗ trợ `read_only=True` kèm `ReadOnlyBanner` cho Admin (4.6).
-"""
-
-import json
 from modules.vehicle_slots.client.controllers.vehicle_approval import VehicleApprovalController
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtCore import QSignalBlocker, QSize, Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QComboBox, QFrame, QHeaderView, QHBoxLayout, QLineEdit, QPushButton,
+    QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
+)
 
 from modules.core_network.client.network.socket_client import SocketClient
-from modules.vehicle_slots.client.views.slot_picker_dialog import ZoomableCavetDialog
-from modules.monitoring_notify_stats.client.theme.components import PlateBadge, ReadOnlyBanner, SectionCard, StatusBadge, set_button_variant, style_table
-from modules.monitoring_notify_stats.client.theme.tokens import Colors, Fonts
-from modules.core_network.shared.constants import RequestStatus, SlotStatus
+from modules.vehicle_slots.client.views.request_detail_dialog import (
+    EXTRA_SLOT_REQUEST as _EXTRA_SLOT_REQUEST,
+    REQUEST_STATUS_BADGES as _STATUS_LABELS,
+    REQUEST_TYPE_LABELS as _REQ_TYPE_LABELS,
+    REQUEST_APPROVAL_THEME,
+    RequestDetailDialog,
+    request_status_badge,
+    submitted_at,
+)
+from modules.monitoring_notify_stats.client.theme.components import SectionCard, set_button_variant, style_table
+from modules.monitoring_notify_stats.client.theme.resident_media import search_icon
+from modules.monitoring_notify_stats.client.theme.role_shell import ArrivalBackdrop, apply_resident_emerald_stylesheet
+from modules.core_network.shared.constants import RequestStatus
 
-_REQ_TYPE_LABELS = {
-    "dang_ky_moi": "Đăng ký mới",
-    "chinh_sua_thong_tin": "Chỉnh sửa thông tin",
-    "ngung_dang_ky": "Ngừng đăng ký",
-}
 
-_STATUS_LABELS = {
-    "cho_duyet": ("Chờ duyệt", "warning"),
-    "da_duyet": ("Đã duyệt", "success"),
-    "tu_choi": ("Từ chối", "danger"),
-    "da_huy": ("Đã hủy", "neutral"),
+_REQUEST_TYPE_COLORS = {
+    "dang_ky_moi": "#1F6F54",
+    "chinh_sua_thong_tin": "#465E52",
+    "ngung_dang_ky": "#842F2B",
+    "hoat_dong_lai": "#1F6F54",
+    _EXTRA_SLOT_REQUEST: "#805619",
 }
+_REQUEST_TYPE_COLUMN = 2
+_STATUS_COLUMN = 5
+_MIN_STATUS_WIDTH = 128
+_CENTERED_COLUMNS = (0, 3, 4, _STATUS_COLUMN)
+
+
+class _RequestTypeDelegate(QStyledItemDelegate):
+    def paint(self, painter, option, index) -> None:
+        brush = index.data(Qt.ItemDataRole.ForegroundRole)
+        if brush is None or not option.state & QStyle.StateFlag.State_Selected:
+            super().paint(painter, option, index)
+            return
+
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        table = self.parent()
+        style = table.style()
+        rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, item, table)
+        text, item.text = item.text, ""
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, table)
+
+        painter.save()
+        painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+        painter.setFont(item.font)
+        painter.setPen(brush.color())
+        painter.drawText(rect, int(item.displayAlignment) | int(Qt.TextFlag.TextWordWrap), text)
+        painter.restore()
 
 
 class VehicleApprovalView(QWidget):
@@ -42,419 +75,199 @@ class VehicleApprovalView(QWidget):
         super().__init__(parent)
         self.controller = VehicleApprovalController(self, socket_client)
         self.read_only = read_only
+        self.setObjectName("RequestApproval")
+        self._backdrop = ArrivalBackdrop()
+        apply_resident_emerald_stylesheet(self, REQUEST_APPROVAL_THEME)
 
         self._vehicle_reqs: List[Dict[str, Any]] = []
         self._extra_reqs: List[Dict[str, Any]] = []
-        self._allocations: List[Dict[str, Any]] = []
-        self._selected_vehicle_req: Optional[Dict[str, Any]] = None
+        self._requests: List[Dict[str, Any]] = []
+        self._selected_request: Optional[Dict[str, Any]] = None
+        self.request_dialog: Optional[RequestDetailDialog] = None
 
         self._build_ui()
 
-    def _mark_mutation(self, btn: QPushButton) -> QPushButton:
-        btn.setProperty("is_mutation", True)
-        if self.read_only:
-            btn.setEnabled(False)
-            btn.setVisible(False)
-        return btn
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._backdrop is not None:
+            self._backdrop.paint(self)
+
+    def show_pending_requests(self) -> None:
+        with QSignalBlocker(self.cbo_v_status), QSignalBlocker(self.cbo_v_type), QSignalBlocker(self.cbo_v_vehicle_type):
+            self.cbo_v_status.setCurrentIndex(self.cbo_v_status.findData(RequestStatus.CHO_DUYET.value))
+            self.cbo_v_type.setCurrentIndex(0)
+            self.cbo_v_vehicle_type.setCurrentIndex(0)
+        self.txt_v_kw.clear()
+        self.refresh_data()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
+        root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
+        root.addWidget(self._build_requests_list(), 1)
 
-        if self.read_only:
-            root.addWidget(ReadOnlyBanner(self))
-
-        header = QHBoxLayout()
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        lbl_title = QLabel("Duyệt Phương tiện & Phân bổ / Thu hồi Chỗ đỗ (1.4)")
-        lbl_title.setStyleSheet(
-            f"font-family: {Fonts.HEADING_FAMILY}; font-size: 20px; font-weight: 700; color: {Colors.TEXT_PRIMARY};"
-        )
-        lbl_sub = QLabel(
-            "Phê duyệt đăng ký mới kèm cà-vẹt, gán ô đỗ cố định và quản lý suất mua thêm ô tô"
-        )
-        lbl_sub.setStyleSheet(f"font-size: 12.5px; color: {Colors.TEXT_MUTED};")
-        title_col.addWidget(lbl_title)
-        title_col.addWidget(lbl_sub)
-        header.addLayout(title_col, 1)
-
-        self.btn_refresh_all = QPushButton("Làm mới dữ liệu")
-        set_button_variant(self.btn_refresh_all, "default", "sm")
-        self.btn_refresh_all.clicked.connect(self.refresh_data)
-        header.addWidget(self.btn_refresh_all)
-        root.addLayout(header)
-
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_vehicle_requests_tab(), "Duyệt Phương tiện (1.4.1–1.4.4)")
-        self.tabs.addTab(self._build_extra_slots_tab(), "Mua thêm & Thu hồi Chỗ đỗ (1.4.15–1.4.19)")
-        root.addWidget(self.tabs, 1)
-
-    # --------------------------------------------------------------------------
-    # TAB 1: DUYỆT ĐĂNG KÝ / CHỈNH SỬA / NGỪNG PHƯƠNG TIỆN (1.4.1–1.4.4)
-    # --------------------------------------------------------------------------
-    def _build_vehicle_requests_tab(self) -> QWidget:
+    def _build_requests_list(self) -> QWidget:
         host = QWidget()
         lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 10, 0, 0)
+        lay.setContentsMargins(0, 10 if self.read_only else 0, 0, 0)
         lay.setSpacing(10)
 
         filter_bar = QHBoxLayout()
         filter_bar.setSpacing(8)
         self.cbo_v_status = QComboBox()
-        self.cbo_v_status.addItem("Chờ duyệt (1.4.1)", "cho_duyet")
-        self.cbo_v_status.addItem("Đã duyệt (Lịch sử 1.4.4)", "da_duyet")
-        self.cbo_v_status.addItem("Từ chối (Lịch sử 1.4.4)", "tu_choi")
+        self.cbo_v_status.setAccessibleName("Trạng thái yêu cầu")
         self.cbo_v_status.addItem("Tất cả trạng thái", "all")
+        for status, (label, _) in _STATUS_LABELS.items():
+            self.cbo_v_status.addItem(label, status)
 
         self.cbo_v_type = QComboBox()
+        self.cbo_v_type.setAccessibleName("Loại yêu cầu")
         self.cbo_v_type.addItem("Tất cả loại yêu cầu", "all")
-        self.cbo_v_type.addItem("Đăng ký mới", "dang_ky_moi")
-        self.cbo_v_type.addItem("Chỉnh sửa thông tin", "chinh_sua_thong_tin")
-        self.cbo_v_type.addItem("Ngừng đăng ký", "ngung_dang_ky")
+        for kind, label in _REQ_TYPE_LABELS.items():
+            self.cbo_v_type.addItem(label, kind)
 
         self.cbo_v_vehicle_type = QComboBox()
-        self.cbo_v_vehicle_type.addItem("Ô tô & Xe máy", "ALL")
-        self.cbo_v_vehicle_type.addItem("Ô tô (O_TO)", "O_TO")
-        self.cbo_v_vehicle_type.addItem("Xe máy (XE_MAY)", "XE_MAY")
+        self.cbo_v_vehicle_type.setAccessibleName("Loại xe")
+        self.cbo_v_vehicle_type.addItem("Tất cả", "ALL")
+        self.cbo_v_vehicle_type.addItem("Ô tô", "O_TO")
+        self.cbo_v_vehicle_type.addItem("Xe máy", "XE_MAY")
 
         self.txt_v_kw = QLineEdit()
-        self.txt_v_kw.setPlaceholderText("Tìm biển số, tên cư dân, căn hộ...")
+        self.txt_v_kw.setPlaceholderText("Tìm biển số, tên cư dân, căn hộ…")
+        self.txt_v_kw.returnPressed.connect(self.refresh_vehicle_requests)
 
-        self.btn_v_filter = QPushButton("Lọc")
-        set_button_variant(self.btn_v_filter, "primary", "sm")
-        self.btn_v_filter.clicked.connect(self.controller.refresh_vehicle_requests)
+        self.btn_v_filter = set_button_variant(QPushButton(), "default", "sm")
+        self.btn_v_filter.setIcon(search_icon())
+        self.btn_v_filter.setIconSize(QSize(20, 20))
+        self.btn_v_filter.setObjectName("RequestSearch")
+        self.btn_v_filter.setAccessibleName("Tìm kiếm yêu cầu")
+        self.btn_v_filter.setToolTip("Tìm kiếm yêu cầu")
+        self.btn_v_filter.clicked.connect(self.refresh_vehicle_requests)
 
         for w in (self.cbo_v_status, self.cbo_v_type, self.cbo_v_vehicle_type):
-            w.currentIndexChanged.connect(self.controller.refresh_vehicle_requests)
+            w.currentIndexChanged.connect(self.refresh_vehicle_requests)
 
         filter_bar.addWidget(self.cbo_v_status)
         filter_bar.addWidget(self.cbo_v_type)
         filter_bar.addWidget(self.cbo_v_vehicle_type)
         filter_bar.addWidget(self.txt_v_kw, 1)
         filter_bar.addWidget(self.btn_v_filter)
-        lay.addLayout(filter_bar)
+        left_card = SectionCard()
+        left_card.setStyleSheet("")
+        filters = QFrame()
+        filters.setObjectName("RequestFilters")
+        filters.setLayout(filter_bar)
+        filter_bar.setContentsMargins(12, 8, 12, 8)
+        left_card.body_layout.addWidget(filters)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-
-        left_card = SectionCard(
-            title="Danh sách Yêu cầu Phương tiện",
-            subtitle="Chọn một dòng để đối chiếu hạn mức căn hộ & ảnh cà-vẹt",
-        )
-        self.tbl_vehicle_reqs = QTableWidget(0, 7)
-        self.tbl_vehicle_reqs.setHorizontalHeaderLabels(
-            ["Mã YC", "Căn hộ", "Cư dân", "Biển số", "Loại xe", "Loại YC", "Trạng thái"]
-        )
-        style_table(self.tbl_vehicle_reqs)
-        self.tbl_vehicle_reqs.itemSelectionChanged.connect(self._on_vehicle_req_selected)
-        left_card.body_layout.addWidget(self.tbl_vehicle_reqs, 1)
-        splitter.addWidget(left_card)
-
-        detail_card = SectionCard(
-            title="Chi tiết Hồ sơ & Thao tác Duyệt",
-            subtitle="Đối chiếu cà-vẹt và gán vị trí cố định / khu vực đỗ",
-        )
-        detail_card.setMinimumWidth(360)
-        self.plate_badge = PlateBadge("---")
-        detail_card.body_layout.addWidget(self.plate_badge, 0, Qt.AlignmentFlag.AlignLeft)
-
-        form = QFormLayout()
-        form.setSpacing(6)
-        self.lbl_det_resident = QLabel("-")
-        self.lbl_det_quota = QLabel("-")
-        self.lbl_det_vehicle = QLabel("-")
-        self.lbl_det_type = QLabel("-")
-        self.lbl_det_note = QLabel("-")
-        self.lbl_det_note.setWordWrap(True)
-        self.lbl_det_feedback = QLabel("-")
-        self.lbl_det_feedback.setWordWrap(True)
-
-        form.addRow("Cư dân / Căn hộ:", self.lbl_det_resident)
-        form.addRow("Hạn mức Ô tô:", self.lbl_det_quota)
-        form.addRow("Thông tin xe:", self.lbl_det_vehicle)
-        form.addRow("Loại yêu cầu:", self.lbl_det_type)
-        form.addRow("Chi tiết / Lý do:", self.lbl_det_note)
-        form.addRow("Phản hồi duyệt:", self.lbl_det_feedback)
-        detail_card.body_layout.addLayout(form)
-
-        self.btn_view_cavet = QPushButton("Xem ảnh Cà-vẹt phóng to")
-        set_button_variant(self.btn_view_cavet, "default", "sm")
-        self.btn_view_cavet.setEnabled(False)
-        self.btn_view_cavet.clicked.connect(self._view_selected_cavet)
-        detail_card.body_layout.addWidget(self.btn_view_cavet)
-
-        detail_card.body_layout.addStretch(1)
-
-        act_row = QHBoxLayout()
-        act_row.setSpacing(8)
-        self.btn_approve_v = self._mark_mutation(QPushButton("Duyệt & Gán chỗ (1.4.2)"))
-        set_button_variant(self.btn_approve_v, "success", "md")
-        self.btn_approve_v.clicked.connect(self.controller._approve_vehicle_req)
-
-        self.btn_reject_v = self._mark_mutation(QPushButton("Từ chối (1.4.3)"))
-        set_button_variant(self.btn_reject_v, "danger", "md")
-        self.btn_reject_v.clicked.connect(self.controller._reject_vehicle_req)
-
-        act_row.addWidget(self.btn_approve_v, 1)
-        act_row.addWidget(self.btn_reject_v, 1)
-        detail_card.body_layout.addLayout(act_row)
-
-        splitter.addWidget(detail_card)
-        splitter.setSizes([640, 380])
-        lay.addWidget(splitter, 1)
+        headers = ["Căn hộ", "Cư dân", "Loại yêu cầu", "Biển số / Vị trí", "Thời gian", "Trạng thái"]
+        table = QTableWidget(0, len(headers))
+        self.tbl_vehicle_reqs = table
+        table.setHorizontalHeaderLabels(headers)
+        style_table(table)
+        header = table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionsMovable(False)
+        header.setTextElideMode(Qt.TextElideMode.ElideNone)
+        header.setMinimumSectionSize(max(96, *(header.sectionSizeHint(column) for column in (1, 2, 3))))
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(_STATUS_COLUMN, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(_STATUS_COLUMN, _MIN_STATUS_WIDTH)
+        for column in _CENTERED_COLUMNS:
+            table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        table.setItemDelegateForColumn(_REQUEST_TYPE_COLUMN, _RequestTypeDelegate(table))
+        table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        rows = table.verticalHeader()
+        rows.setMinimumSectionSize(rows.defaultSectionSize())
+        rows.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table.itemSelectionChanged.connect(self._on_vehicle_req_selected)
+        table.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        table.cellClicked.connect(self._open_request)
+        table.itemActivated.connect(lambda item: self._open_request(item.row()))
+        left_card.body_layout.addWidget(table, 1)
+        lay.addWidget(left_card, 1)
         return host
 
-    # --------------------------------------------------------------------------
-    # TAB 2: DUYỆT MUA THÊM & THU HỒI CHỖ ĐỖ (1.4.15–1.4.19)
-    # --------------------------------------------------------------------------
-    def _build_extra_slots_tab(self) -> QWidget:
-        host = QWidget()
-        lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 10, 0, 0)
-        lay.setSpacing(10)
-
-        self.extra_sub_tabs = QTabWidget()
-
-        # Sub-tab 2A: Yêu cầu mua thêm chỗ (1.4.15-1.4.17)
-        tab_reqs = QWidget()
-        lay_r = QVBoxLayout(tab_reqs)
-        lay_r.setContentsMargins(0, 8, 0, 0)
-        card_r = SectionCard(
-            title="Yêu cầu Mua thêm Chỗ đỗ Ô tô (1.4.15–1.4.17)",
-            subtitle="Duyệt và chọn ô đỗ ô tô trống để cấp cho căn hộ",
-        )
-        bar_r = QHBoxLayout()
-        self.cbo_es_status = QComboBox()
-        self.cbo_es_status.addItem("Chờ duyệt (1.4.15)", "cho_duyet")
-        self.cbo_es_status.addItem("Đã duyệt", "da_duyet")
-        self.cbo_es_status.addItem("Từ chối", "tu_choi")
-        self.cbo_es_status.addItem("Tất cả", "all")
-        self.cbo_es_status.currentIndexChanged.connect(self.controller.refresh_extra_slots)
-
-        self.txt_es_kw = QLineEdit()
-        self.txt_es_kw.setPlaceholderText("Tìm theo mã căn hộ, cư dân...")
-        btn_es_filter = QPushButton("Tìm / Làm mới")
-        set_button_variant(btn_es_filter, "default", "sm")
-        btn_es_filter.clicked.connect(self.controller.refresh_extra_slots)
-
-        self.btn_es_approve = self._mark_mutation(QPushButton("Duyệt & Cấp ô đỗ (1.4.16)"))
-        set_button_variant(self.btn_es_approve, "success", "sm")
-        self.btn_es_approve.clicked.connect(self.controller._approve_extra_slot_req)
-
-        self.btn_es_reject = self._mark_mutation(QPushButton("Từ chối (1.4.17)"))
-        set_button_variant(self.btn_es_reject, "danger", "sm")
-        self.btn_es_reject.clicked.connect(self.controller._reject_extra_slot_req)
-
-        bar_r.addWidget(self.cbo_es_status)
-        bar_r.addWidget(self.txt_es_kw, 1)
-        bar_r.addWidget(btn_es_filter)
-        bar_r.addWidget(self.btn_es_approve)
-        bar_r.addWidget(self.btn_es_reject)
-        card_r.body_layout.addLayout(bar_r)
-
-        self.tbl_extra_reqs = QTableWidget(0, 7)
-        self.tbl_extra_reqs.setHorizontalHeaderLabels(
-            ["Mã YC", "Căn hộ", "Cư dân", "Nhu cầu vị trí", "Lý do mua thêm", "Ô được cấp", "Trạng thái"]
-        )
-        style_table(self.tbl_extra_reqs)
-        card_r.body_layout.addWidget(self.tbl_extra_reqs, 1)
-        lay_r.addWidget(card_r, 1)
-        self.extra_sub_tabs.addTab(tab_reqs, "Yêu cầu Mua thêm Chỗ (1.4.15–1.4.17)")
-
-        # Sub-tab 2B: Danh sách căn hộ đã cấp chỗ & Thu hồi (1.4.18-1.4.19)
-        tab_alloc = QWidget()
-        lay_a = QVBoxLayout(tab_alloc)
-        lay_a.setContentsMargins(0, 8, 0, 0)
-        card_a = SectionCard(
-            title="Danh sách Căn hộ đã Cấp chỗ & Thu hồi (1.4.18–1.4.19)",
-            subtitle="Chỗ đỗ đang có xe (dang_co_xe) bị khóa thao tác thu hồi để đảm bảo an toàn",
-        )
-        bar_a = QHBoxLayout()
-        btn_a_refresh = QPushButton("Làm mới danh sách")
-        set_button_variant(btn_a_refresh, "default", "sm")
-        btn_a_refresh.clicked.connect(self.controller.refresh_extra_slots)
-
-        self.btn_revoke_alloc = self._mark_mutation(QPushButton("Thu hồi chỗ đỗ (1.4.19)"))
-        set_button_variant(self.btn_revoke_alloc, "danger", "sm")
-        self.btn_revoke_alloc.clicked.connect(self.controller._revoke_allocation)
-
-        bar_a.addStretch(1)
-        bar_a.addWidget(btn_a_refresh)
-        bar_a.addWidget(self.btn_revoke_alloc)
-        card_a.body_layout.addLayout(bar_a)
-
-        self.tbl_allocations = QTableWidget(0, 7)
-        self.tbl_allocations.setHorizontalHeaderLabels(
-            ["Mã PB", "Căn hộ", "Ô đỗ", "Khu vực", "Loại suất", "Xe đang gắn", "Trạng thái ô"]
-        )
-        style_table(self.tbl_allocations)
-        self.tbl_allocations.itemSelectionChanged.connect(self._sync_revoke_button_state)
-        card_a.body_layout.addWidget(self.tbl_allocations, 1)
-        lay_a.addWidget(card_a, 1)
-        self.extra_sub_tabs.addTab(tab_alloc, "Căn hộ đã Mua thêm & Thu hồi (1.4.18–1.4.19)")
-
-        lay.addWidget(self.extra_sub_tabs, 1)
-        return host
-
-    # --------------------------------------------------------------------------
-    # NẠP & RENDER DỮ LIỆU
-    # --------------------------------------------------------------------------
     def refresh_data(self) -> None:
         self.refresh_vehicle_requests()
-        self.refresh_extra_slots()
 
     def refresh_vehicle_requests(self) -> None:
-        return self.controller.refresh_vehicle_requests()
-
-    def refresh_extra_slots(self) -> None:
-        return self.controller.refresh_extra_slots()
+        self.controller.refresh_requests()
 
     def set_vehicle_requests(self, items: List[Dict[str, Any]]) -> None:
-        self._vehicle_reqs = list(items)
-        self.tbl_vehicle_reqs.setRowCount(len(self._vehicle_reqs))
-        for idx, r in enumerate(self._vehicle_reqs):
-            self.tbl_vehicle_reqs.setItem(idx, 0, QTableWidgetItem(f"#{r.get('ma_yeu_cau_xe', '')}"))
-            self.tbl_vehicle_reqs.setItem(idx, 1, QTableWidgetItem(str(r.get("ma_can_ho") or "")))
-            self.tbl_vehicle_reqs.setItem(idx, 2, QTableWidgetItem(str(r.get("ten_cu_dan") or "")))
-            self.tbl_vehicle_reqs.setItem(idx, 3, QTableWidgetItem(str(r.get("bien_so_xe") or "")))
-            self.tbl_vehicle_reqs.setItem(idx, 4, QTableWidgetItem(str(r.get("ma_loai_xe") or "")))
-            req_t = _REQ_TYPE_LABELS.get(str(r.get("loai_yeu_cau") or ""), str(r.get("loai_yeu_cau") or ""))
-            self.tbl_vehicle_reqs.setItem(idx, 5, QTableWidgetItem(req_t))
-            st_text, st_var = _STATUS_LABELS.get(str(r.get("trang_thai_duyet") or ""), ("-", "neutral"))
-            self.tbl_vehicle_reqs.setCellWidget(idx, 6, StatusBadge(st_text, st_var))
-        if self._vehicle_reqs:
-            self.tbl_vehicle_reqs.selectRow(0)
-        else:
-            self._selected_vehicle_req = None
-            self._render_vehicle_detail(None)
+        self.set_requests(items, self._extra_reqs)
 
-    def set_extra_slots_data(
-        self,
-        requests: List[Dict[str, Any]],
-        allocations: List[Dict[str, Any]],
-    ) -> None:
-        self._extra_reqs = list(requests)
-        self.tbl_extra_reqs.setRowCount(len(self._extra_reqs))
-        for idx, r in enumerate(self._extra_reqs):
-            self.tbl_extra_reqs.setItem(idx, 0, QTableWidgetItem(f"#{r.get('ma_yeu_cau_cho', '')}"))
-            self.tbl_extra_reqs.setItem(idx, 1, QTableWidgetItem(str(r.get("ma_can_ho") or "")))
-            self.tbl_extra_reqs.setItem(idx, 2, QTableWidgetItem(str(r.get("ten_cu_dan") or "")))
-            self.tbl_extra_reqs.setItem(idx, 3, QTableWidgetItem(str(r.get("nhu_cau_vi_tri") or "")))
-            self.tbl_extra_reqs.setItem(idx, 4, QTableWidgetItem(str(r.get("ly_do_mua_them") or "")))
-            self.tbl_extra_reqs.setItem(idx, 5, QTableWidgetItem(str(r.get("ma_vi_tri_duoc_duyet") or "-")))
-            st_text, st_var = _STATUS_LABELS.get(str(r.get("trang_thai_duyet") or ""), ("-", "neutral"))
-            self.tbl_extra_reqs.setCellWidget(idx, 6, StatusBadge(st_text, st_var))
+    @staticmethod
+    def _request_key(request: Dict[str, Any]) -> tuple:
+        return request.get("ma_yeu_cau_xe"), request.get("ma_yeu_cau_cho")
 
-        self._allocations = list(allocations)
-        self.tbl_allocations.setRowCount(len(self._allocations))
-        for idx, a in enumerate(self._allocations):
-            self.tbl_allocations.setItem(idx, 0, QTableWidgetItem(f"#{a.get('ma_phan_bo', '')}"))
-            self.tbl_allocations.setItem(idx, 1, QTableWidgetItem(str(a.get("ma_can_ho") or "")))
-            self.tbl_allocations.setItem(idx, 2, QTableWidgetItem(str(a.get("ma_vi_tri") or "")))
-            self.tbl_allocations.setItem(idx, 3, QTableWidgetItem(str(a.get("ten_khu_vuc") or a.get("ma_khu_vuc") or "")))
-            kind_lbl = "Mua thêm" if a.get("loai_cho_cap") == "cho_mua_them" else "Mặc định xe 1"
-            self.tbl_allocations.setItem(idx, 4, QTableWidgetItem(kind_lbl))
-            plate_txt = str(a.get("bien_so_xe") or "(Chưa gắn xe)")
-            self.tbl_allocations.setItem(idx, 5, QTableWidgetItem(plate_txt))
+    def set_requests(self, vehicles: List[Dict[str, Any]], purchases: List[Dict[str, Any]]) -> None:
+        selection = self._request_key(self._selected_request or {})
+        self._vehicle_reqs = list(vehicles)
+        self._extra_reqs = list(purchases)
+        self._requests = sorted(
+            [*vehicles, *purchases],
+            key=lambda req: (req.get("trang_thai_duyet") == RequestStatus.CHO_DUYET.value,
+                             str(req.get("ngay_gui_yeu_cau") or "")),
+            reverse=True,
+        )
 
-            slot_st = str(a.get("trang_thai_vi_tri") or "trong")
-            st_var = {"dang_co_xe": "danger", "da_phan_cho": "primary", "trong": "success"}.get(slot_st, "neutral")
-            st_lbl = {"dang_co_xe": "Đang có xe", "da_phan_cho": "Đã phân chỗ", "trong": "Trống"}.get(slot_st, slot_st)
-            self.tbl_allocations.setCellWidget(idx, 6, StatusBadge(st_lbl, st_var))
-        self._sync_revoke_button_state()
+        table = self.tbl_vehicle_reqs
+        status_width = _MIN_STATUS_WIDTH
+        with QSignalBlocker(table):
+            table.setRowCount(len(self._requests))
+            for idx, req in enumerate(self._requests):
+                purchase = req.get("ma_yeu_cau_cho") is not None
+                kind = _EXTRA_SLOT_REQUEST if purchase else str(req.get("loai_yeu_cau") or "")
+                kind_label = _REQ_TYPE_LABELS.get(kind, kind)
+                apartment, resident = req.get("ma_can_ho"), req.get("ten_cu_dan")
+                submitted = submitted_at(req.get("ngay_gui_yeu_cau"))
+                target = (req.get("ma_vi_tri_duoc_duyet") or req.get("ma_vi_tri_mong_muon") or
+                          req.get("nhu_cau_vi_tri")) if purchase else req.get("bien_so_xe")
+                fields = (apartment, resident, kind_label, target, submitted)
+                for col, value in enumerate(fields):
+                    cell = QTableWidgetItem(str(value or "—"))
+                    cell.setToolTip(cell.text())
+                    if col in _CENTERED_COLUMNS:
+                        cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    if col == _REQUEST_TYPE_COLUMN and kind in _REQUEST_TYPE_COLORS:
+                        cell.setForeground(QColor(_REQUEST_TYPE_COLORS[kind]))
+                        font = cell.font()
+                        font.setBold(True)
+                        cell.setFont(font)
+                    table.setItem(idx, col, cell)
+                widget = QWidget()
+                widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                badge_layout = QHBoxLayout(widget)
+                badge_layout.setContentsMargins(6, 3, 6, 3)
+                badge_layout.addWidget(request_status_badge(req.get("trang_thai_duyet")), alignment=Qt.AlignmentFlag.AlignCenter)
+                table.setCellWidget(idx, _STATUS_COLUMN, widget)
+                widget.ensurePolished()
+                # The table reserves 8 px of horizontal padding on each side of the cell.
+                status_width = max(status_width, widget.sizeHint().width() + 16)
+
+            header = table.horizontalHeader()
+            header.resizeSection(_STATUS_COLUMN, max(status_width, header.sectionSizeHint(_STATUS_COLUMN)))
+            if self._requests:
+                row = next((i for i, r in enumerate(self._requests) if self._request_key(r) == selection), 0)
+                table.selectRow(row)
+        self._on_vehicle_req_selected()
 
     def _on_vehicle_req_selected(self) -> None:
         row = self.tbl_vehicle_reqs.currentRow()
-        if row < 0 or row >= len(self._vehicle_reqs):
-            self._selected_vehicle_req = None
-            self._render_vehicle_detail(None)
+        selected = self.tbl_vehicle_reqs.selectedItems()
+        self._selected_request = self._requests[row] if selected and 0 <= row < len(self._requests) else None
+
+    def _open_request(self, row: int, _column: int = 0) -> None:
+        if self.request_dialog is not None or not 0 <= row < len(self._requests):
             return
-        self._selected_vehicle_req = self._vehicle_reqs[row]
-        self._render_vehicle_detail(self._selected_vehicle_req)
+        dialog = RequestDetailDialog(self._requests[row], self.controller, self, read_only=self.read_only)
+        self.request_dialog = dialog
+        dialog.finished.connect(self._close_request)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.open()
 
-    def _render_vehicle_detail(self, req: Optional[Dict[str, Any]]) -> None:
-        if req is None:
-            self.plate_badge.setText("---")
-            for lbl in (
-                self.lbl_det_resident,
-                self.lbl_det_quota,
-                self.lbl_det_vehicle,
-                self.lbl_det_type,
-                self.lbl_det_note,
-                self.lbl_det_feedback,
-            ):
-                lbl.setText("-")
-            self.btn_view_cavet.setEnabled(False)
-            if not self.read_only:
-                self.btn_approve_v.setEnabled(False)
-                self.btn_reject_v.setEnabled(False)
-            return
-
-        self.plate_badge.setText(str(req.get("bien_so_xe") or "---"))
-        self.lbl_det_resident.setText(
-            f"{req.get('ten_cu_dan', '-')} · Căn hộ {req.get('ma_can_ho', '-')}"
-        )
-        self.lbl_det_quota.setText(
-            f"Ô tô đang dùng: {req.get('so_oto_dang_hoat_dong', 0)}/{req.get('tong_suat_oto', 1)} suất "
-            f"(Còn: {req.get('so_suat_oto_con_lai', 0)})"
-        )
-        self.lbl_det_vehicle.setText(
-            f"{req.get('ten_hang_dong_xe', '-')} · Màu: {req.get('mau_xe') or '-'} · {req.get('ma_loai_xe', '')}"
-        )
-        loai_yc = str(req.get("loai_yeu_cau") or "")
-        self.lbl_det_type.setText(_REQ_TYPE_LABELS.get(loai_yc, loai_yc))
-
-        raw_note = str(req.get("noi_dung_thay_doi") or req.get("vi_tri_mong_muon") or "-")
-        if raw_note.startswith("{"):
-            try:
-                parsed = json.loads(raw_note)
-                raw_note = ", ".join(f"{k}: {v}" for k, v in parsed.items() if v)
-            except json.JSONDecodeError:
-                pass
-        self.lbl_det_note.setText(raw_note)
-        self.lbl_det_feedback.setText(str(req.get("ly_do_phan_hoi") or "-"))
-
-        self.btn_view_cavet.setEnabled(bool(req.get("duong_dan_cavet") or req.get("ma_phuong_tien")))
-        can_act = (not self.read_only) and (req.get("trang_thai_duyet") == RequestStatus.CHO_DUYET.value)
-        self.btn_approve_v.setEnabled(can_act)
-        self.btn_reject_v.setEnabled(can_act)
-
-    def _sync_revoke_button_state(self) -> None:
-        if self.read_only:
-            return
-        row = self.tbl_allocations.currentRow()
-        if row < 0 or row >= len(self._allocations):
-            self.btn_revoke_alloc.setEnabled(False)
-            self.btn_revoke_alloc.setToolTip("Chọn một phân bổ chỗ đỗ để thu hồi.")
-            return
-        alloc = self._allocations[row]
-        in_use = (
-            alloc.get("trang_thai_vi_tri") == SlotStatus.DANG_CO_XE.value
-            or bool(alloc.get("dang_trong_bai"))
-        )
-        self.btn_revoke_alloc.setEnabled(not in_use)
-        if in_use:
-            self.btn_revoke_alloc.setToolTip("Ô đỗ đang có xe bên trong, không thể thu hồi cho đến khi xe rời bãi.")
-        else:
-            self.btn_revoke_alloc.setToolTip("Thu hồi quyền sử dụng ô đỗ này và trả về trạng thái Trống.")
-
-    # --------------------------------------------------------------------------
-    # ACTIONS
-    # --------------------------------------------------------------------------
-    def _view_selected_cavet(self) -> None:
-        req = self._selected_vehicle_req
-        if not req:
-            return
-        dlg = ZoomableCavetDialog(
-            title=f"Ảnh Cà-vẹt — {req.get('bien_so_xe', '')}",
-            socket_client=self.controller.socket_client,
-            ma_phuong_tien=req.get("ma_phuong_tien"),
-            duong_dan_cavet=str(req.get("duong_dan_cavet") or ""),
-            parent=self,
-        )
-        dlg.exec()
-
-
-    def _revoke_allocation(self) -> None:
-        return self.controller._revoke_allocation()
+    def _close_request(self) -> None:
+        self.request_dialog = None

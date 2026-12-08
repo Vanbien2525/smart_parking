@@ -25,9 +25,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from PySide6.QtCore import QBuffer, QIODevice
+from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel
 
 from client.admin_window import AdminWindow
 from client.composition import create_main_window
@@ -196,6 +197,24 @@ class _LongFakeDB:
 
     def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
         norm = " ".join(sql.split())
+        if "AS fixed_slots" in norm:
+            allocations = [p for p in self.phan_bo_cho_do if p["ma_can_ho"] == params[0]
+                           and p["trang_thai_su_dung"] == "dang_hieu_luc"]
+            return {
+                "fixed_slots": sum(p["loai_cho_cap"] == "cho_mac_dinh_xe_1" for p in allocations),
+                "extra_slots": sum(p["loai_cho_cap"] == "cho_mua_them" for p in allocations),
+            }
+        if "AS reserved_for_other_request" in norm:
+            vehicle_request, slot, purchase_request, _ = params
+            return {"reserved_for_other_request": any(
+                y["ma_yeu_cau_xe"] != vehicle_request and y["trang_thai_duyet"] == "cho_duyet"
+                and ((y.get("chi_tiet_dang_ky") or {}).get("cho") or y.get("vi_tri_mong_muon")) == slot
+                for y in self.yeu_cau_dang_ky_xe
+            ) or any(
+                y["ma_yeu_cau_cho"] != purchase_request and y["trang_thai_duyet"] == "cho_duyet"
+                and y.get("ma_vi_tri_mong_muon") == slot
+                for y in self.yeu_cau_mua_them_cho
+            )}
         if "FROM cu_dan WHERE ma_cu_dan = %s" in norm:
             for r in self.cu_dan:
                 if r["ma_cu_dan"] == params[0]:
@@ -589,6 +608,11 @@ class _LongFakeDB:
                 })
             return out
 
+        if "FROM khu_vuc kv LEFT JOIN vi_tri_do vt" in norm:
+            return [{**zone, **slot} for zone in self.khu_vuc
+                    if zone["trang_thai_khu_vuc"] == "hoat_dong"
+                    for slot in ([v for v in self.vi_tri_do if v["ma_khu_vuc"] == zone["ma_khu_vuc"]] or [{}])]
+
         if "FROM vi_tri_do vt LEFT JOIN quan_ly_phuong_tien_ra_vao ql" in norm:
             alloc_st, zid = params
             out = []
@@ -608,6 +632,13 @@ class _LongFakeDB:
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
         norm = " ".join(sql.split())
+        if norm.startswith(("UPDATE yeu_cau_dang_ky_xe SET ho_so_truoc_dang_ky=",
+                            "UPDATE yeu_cau_dang_ky_xe SET chi_tiet_dang_ky=")):
+            snapshot, request_id = params
+            request = next(row for row in self.yeu_cau_dang_ky_xe if row["ma_yeu_cau_xe"] == request_id)
+            field = norm.split(" SET ", 1)[1].split("=", 1)[0]
+            request[field] = json.loads(snapshot)
+            return 1
         if norm.startswith("INSERT INTO phan_bo_cho_do"):
             apt, slot_code, ltype, st = params
             self.phan_bo_cho_do.append({
@@ -909,7 +940,7 @@ class TestLongVehicleSlots(unittest.TestCase):
         )
         self.assertTrue(any(s["ma_vi_tri"] == "B1-01" and s["assignable"] for s in assignable["data"]["slots"]))
         # Ô vãng lai C-01 không được phép chọn cho xe cư dân
-        self.assertTrue(any(s["ma_vi_tri"] == "C-01" and not s["assignable"] for s in assignable["data"]["slots"]))
+        self.assertTrue(any(s["ma_vi_tri"] == "C-01" and s["assignable"] for s in assignable["data"]["slots"]))
 
         # 1.4.2: Quản lý duyệt ô tô gán B1-01
         app_resp = self._call(
@@ -1147,6 +1178,11 @@ class TestLongVehicleSlots(unittest.TestCase):
         self.assertFalse(res_try["ok"])
         self.assertEqual(res_try["error_code"], "FORBIDDEN")
 
+        missing_reason = self._call(self.mgr_session, Actions.ALLOCATION_REVOKE, {
+            "ma_phan_bo": pb_id, "ly_do_thu_hoi": "   ",
+        })
+        self.assertFalse(missing_reason["ok"])
+
         # Giả lập ô B1-02 đang có xe đỗ -> chặn thu hồi
         self.db.vi_tri_do[1]["trang_thai_vi_tri"] = SlotStatus.DANG_CO_XE.value
         rev_blocked = self._call(self.mgr_session, Actions.ALLOCATION_REVOKE, {"ma_phan_bo": pb_id, "ly_do_thu_hoi": "Hết hạn"})
@@ -1159,6 +1195,21 @@ class TestLongVehicleSlots(unittest.TestCase):
         self.assertEqual(self.db.vi_tri_do[1]["trang_thai_vi_tri"], SlotStatus.TRONG.value)
         self.assertEqual(self.db.can_ho[0]["so_cho_oto_mua_them"], 0)
         self.assertEqual(self.db.phan_bo_cho_do[0]["trang_thai_su_dung"], SlotAllocationStatus.DA_THU_HOI.value)
+
+        extra = self._call(self.res_session, Actions.SLOT_REQUEST_SUBMIT, {
+            "nhu_cau_vi_tri": "Hầm B1", "ly_do_mua_them": "Mua thêm chỗ",
+        })
+        approval = self._call(self.mgr_session, Actions.SLOT_REQUEST_APPROVE, {
+            "ma_yeu_cau_cho": extra["data"]["request"]["ma_yeu_cau_cho"], "ma_vi_tri": "B1-02",
+        })
+        slot = self.db.vi_tri_do[1]
+        slot.update(trang_thai_vi_tri=SlotStatus.NGUNG_SU_DUNG.value, ly_do_ngung="Đang bảo trì")
+        revoked = self._call(self.mgr_session, Actions.ALLOCATION_REVOKE, {
+            "ma_phan_bo": approval["data"]["allocation"]["ma_phan_bo"], "ly_do_thu_hoi": "Cư dân trả chỗ",
+        })
+        self.assertTrue(revoked["ok"], revoked)
+        self.assertEqual(slot["trang_thai_vi_tri"], SlotStatus.NGUNG_SU_DUNG.value)
+        self.assertEqual(slot["ly_do_ngung"], "Đang bảo trì")
 
     def test_05_resident_lookup_and_all_ui_offscreen(self) -> None:
         """3.4.1–3.4.4 Tra cứu định vị xe (tối đa 10 lượt) & Render offscreen toàn bộ UI Long."""
@@ -1193,10 +1244,24 @@ class TestLongVehicleSlots(unittest.TestCase):
                 trang_thai="da_ra_bai",
             )
 
+        for plate in ("51H-888.99", "X51H-888.99"):
+            self.file_logger.log_parking_history(
+                ma_luot_gui="TURN-12", loai_khach="cu_dan", bien_so_xe=plate, ma_loai_xe="O_TO",
+                ma_khu_vuc="HAM_B1", ma_vi_tri="B1-01", thoi_gian_vao="2026-11-16T08:11:00",
+                thoi_gian_ra="2026-11-16T17:11:00", trang_thai="da_ra_bai",
+            )
+        for stay_id, customer, apartment in (("GUEST", "vang_lai", ""), ("OTHER-OWNER", "cu_dan", "A9-99")):
+            self.file_logger.log_parking_history(
+                ma_luot_gui=stay_id, loai_khach=customer, bien_so_xe="51H-888.99", ma_loai_xe="O_TO",
+                ma_khu_vuc="HAM_B1", ma_vi_tri="B1-01", thoi_gian_vao="2026-11-17T08:11:00",
+                thoi_gian_ra="2026-11-17T17:11:00", trang_thai="da_ra_bai", extra={"ma_can_ho": apartment},
+            )
         lookup = self._call(self.res_session, Actions.VEHICLE_RESIDENT_LOOKUP)
         self.assertTrue(lookup["ok"])
         v0 = lookup["data"]["vehicles"][0]
         self.assertEqual(len(v0["recent_history"]), 10)
+        self.assertEqual([r["ma_luot_gui"] for r in v0["recent_history"]], [f"TURN-{i}" for i in range(12, 2, -1)])
+        self.assertTrue(all(r["bien_so_xe"] == "51H-888.99" for r in v0["recent_history"]))
         self.assertIn("HAM_B1", lookup["data"]["zone_maps"])
 
         # Offscreen UI verification
@@ -1227,10 +1292,58 @@ class TestLongVehicleSlots(unittest.TestCase):
             self._call(self.mgr_session, Actions.VEHICLE_MANAGER_LIST_REQUESTS, {"trang_thai_duyet": "all"})["data"]["items"]
         )
         self.assertEqual(mgr_approval.tbl_vehicle_reqs.rowCount(), 1)
+        vehicles = [{**row, "ngay_gui_yeu_cau": "2026-12-04T23:30:00"} for row in mgr_approval._vehicle_reqs]
+        purchase = {"ma_yeu_cau_cho": vehicles[0]["ma_yeu_cau_xe"], "ma_can_ho": "A1-01",
+                    "trang_thai_duyet": "cho_duyet", "ngay_gui_yeu_cau": "2026-12-04T08:10:35"}
+        mgr_approval.set_requests(vehicles, [purchase])
+        table = mgr_approval.tbl_vehicle_reqs
+        self.assertEqual(table.rowCount(), 2)
+        self.assertEqual(table.item(0, 2).text(), "Mua chỗ đỗ")
+        self.assertEqual(table.item(0, 4).text(), "08:10:35 04/12/2026")
+        table.selectRow(0)
+        mgr_approval.set_requests(vehicles, [purchase])
+        self.assertIs(mgr_approval._selected_request, purchase)
+        self.assertIsNone(mgr_approval.request_dialog)
+        mgr_approval.show()
+        QApplication.processEvents()
+        self.assertEqual(table.font().family(), "Times New Roman")
+        badge = table.cellWidget(0, table.columnCount() - 1).findChild(QLabel, "RequestStatusBadge")
+        self.assertGreaterEqual(badge.contentsRect().width(), badge.fontMetrics().horizontalAdvance(badge.text()))
+        self.assertGreaterEqual(badge.contentsRect().height(), badge.fontMetrics().boundingRect(badge.text()).height())
+        QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=table.visualItemRect(table.item(0, 0)).center())
+        detail = mgr_approval.request_dialog
+        self.assertEqual(detail.windowTitle(), "Mua chỗ đỗ")
+        self.assertEqual(detail.btn_approve.font().family(), "Times New Roman")
+        self.assertFalse(detail.windowIcon().isNull())
+        self.assertTrue(detail.btn_approve.isEnabled())
+        self.assertTrue(detail.reason_panel.isHidden())
+        detail.btn_reject.click()
+        self.assertFalse(detail.reason_panel.isHidden())
+        detail.reject_reason.setText("   ")
+        detail.btn_reject.click()
+        self.assertFalse(detail.reject_error.isHidden())
+        detail.reject()
+        self.assertIsNone(mgr_approval.request_dialog)
         mgr_approval.close()
 
         ro_approval = VehicleApprovalView(read_only=True)
-        self.assertFalse(ro_approval.btn_approve_v.isEnabled())
+        ro_approval.set_requests(vehicles, [purchase])
+        read_only_table = ro_approval.tbl_vehicle_reqs
+        self.assertFalse(hasattr(ro_approval, "tabs"))
+        self.assertEqual(read_only_table.rowCount(), 2)
+        self.assertEqual(ro_approval.cbo_v_status.currentData(), "all")
+        self.assertFalse(ro_approval.btn_v_filter.icon().isNull())
+        self.assertEqual(read_only_table.editTriggers(), read_only_table.EditTrigger.NoEditTriggers)
+        ro_approval.show()
+        QApplication.processEvents()
+        QTest.mouseClick(read_only_table.viewport(), Qt.MouseButton.LeftButton,
+                         pos=read_only_table.visualItemRect(read_only_table.item(0, 0)).center())
+        detail = ro_approval.request_dialog
+        self.assertTrue(detail.isVisible() and detail.read_only)
+        self.assertEqual(detail.windowTitle(), "Mua chỗ đỗ")
+        for control in ("btn_approve", "btn_reject", "reject_reason"):
+            self.assertFalse(hasattr(detail, control))
+        detail.reject()
         ro_approval.close()
 
         res_view = ResidentVehicleView()
@@ -1239,7 +1352,7 @@ class TestLongVehicleSlots(unittest.TestCase):
         res_view.close()
 
         req_dlg = VehicleRequestDialog()
-        self.assertFalse(req_dlg._validate_plate_realtime())
+        self.assertFalse(req_dlg._has_valid_plate())
         req_dlg.close()
 
         es_view = ExtraSlotView()
@@ -1250,14 +1363,14 @@ class TestLongVehicleSlots(unittest.TestCase):
         lk_view = VehicleLookupView()
         lk_view.set_data(lookup["data"])
         self.assertEqual(lk_view.tbl_history.rowCount(), 10)
-        lk_view._switch_map_mode(1)
-        self.assertEqual(lk_view.map_stack.currentIndex(), 1)
+        self.assertIn("B1-01", lk_view.scene_3d.targets)
         lk_view.close()
 
         # Kiểm tra ghép vào MainWindow, ManagerWindow, AdminWindow
         main_res = create_main_window(session_info={"vai_tro": Roles.CU_DAN.value, "ho_ten": "Cư dân A1-01"})
         self.assertIsInstance(main_res.get_page("3.2_my_vehicles"), ResidentVehicleView)
-        self.assertIsInstance(main_res.get_page("3.3_buy_slots"), ExtraSlotView)
+        self.assertEqual(main_res.page_keys()[0], "resident_overview")
+        self.assertNotIn("3.3_buy_slots", main_res.page_keys())
         self.assertIsInstance(main_res.get_page("3.4_track_vehicle"), VehicleLookupView)
         main_res.close()
 

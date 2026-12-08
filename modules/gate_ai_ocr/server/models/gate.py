@@ -1,5 +1,6 @@
 import base64
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 import io
 import json
 import math
@@ -10,6 +11,9 @@ from typing import Any, Dict, List, Optional
 import uuid
 import qrcode
 from server.config import DEFAULT_CONFIG, ensure_storage_dirs
+from modules.auth_infra_billing.database import staff_schedule
+from modules.auth_infra_billing.database.parking_history import parking_image_base64, parking_sessions
+from modules.auth_infra_billing.database.reporting import visitor_price
 from modules.core_network.server.services.file_logger import FileLogger
 from modules.core_network.server.network.router import BusinessError
 from modules.core_network.server.models.session_manager import ClientSession, SessionManager
@@ -17,8 +21,6 @@ from modules.core_network.server.models.state_store import StateStore
 from modules.core_network.shared.constants import (
     ParkingHistoryStatus,
     PaymentMethods,
-    PricingGroups,
-    PricingStatus,
     Roles,
     ShiftTypes,
     SlotStatus,
@@ -28,6 +30,20 @@ from modules.core_network.shared.constants import (
 )
 from modules.core_network.shared.protocol import PushEvents
 from modules.core_network.shared.validators import normalize_plate, save_base64_image, validate_plate
+
+
+_UNRESERVED_SLOT = """
+    NOT EXISTS (SELECT 1 FROM phan_bo_cho_do pb WHERE pb.ma_vi_tri = vt.ma_vi_tri
+                AND pb.trang_thai_su_dung = 'dang_hieu_luc')
+    AND NOT EXISTS (SELECT 1 FROM yeu_cau_dang_ky_xe yc WHERE yc.trang_thai_duyet = 'cho_duyet'
+                    AND COALESCE(yc.chi_tiet_dang_ky->>'cho', yc.vi_tri_mong_muon) = vt.ma_vi_tri)
+    AND NOT EXISTS (SELECT 1 FROM yeu_cau_mua_them_cho yc WHERE yc.trang_thai_duyet = 'cho_duyet'
+                    AND yc.ma_vi_tri_mong_muon = vt.ma_vi_tri)
+"""
+
+
+class GateFeeChanged(BusinessError):
+    error_code = "GATE_FEE_CHANGED"
 
 
 def _resolve_db(db_provider: Any = None) -> Any:
@@ -61,6 +77,7 @@ class GateModel:
         gates_in_dir: Optional[Path] = None,
         gates_out_dir: Optional[Path] = None,
         shift_state_file: Optional[Path] = None,
+        vehicle_photos_dir: Optional[Path] = None,
     ) -> None:
         self.file_logger = file_logger
         self.state_store = state_store
@@ -70,6 +87,7 @@ class GateModel:
         cfg = ensure_storage_dirs(DEFAULT_CONFIG)
         self.gates_in_dir = Path(gates_in_dir) if gates_in_dir is not None else cfg.gates_in_dir
         self.gates_out_dir = Path(gates_out_dir) if gates_out_dir is not None else cfg.gates_out_dir
+        self.vehicle_photos_dir = Path(vehicle_photos_dir) if vehicle_photos_dir is not None else cfg.cavet_dir
         self.gates_in_dir.mkdir(parents=True, exist_ok=True)
         self.gates_out_dir.mkdir(parents=True, exist_ok=True)
         self.shift_state_file = (
@@ -146,17 +164,17 @@ class GateModel:
         # Kiểm tra xe cư dân đang hoạt động
         resident_car = db.fetch_one(
             """
-            SELECT pt.ma_phuong_tien, pt.ma_cu_dan, pt.ma_loai_xe, pt.bien_so_xe,
-                   pt.ten_hang_dong_xe, pt.mau_xe, pt.trang_thai_xe,
-                   cd.ho_ten, cd.so_dien_thoai, cd.ma_can_ho,
-                   ch.toa_nha, ch.so_tang,
+            SELECT pt.ma_phuong_tien, pt.ma_loai_xe,
+                   pt.ten_hang_dong_xe, pt.mau_xe,
+                   pt.ho_so_xe->>'anh_xe' AS anh_xe,
+                   cd.ho_ten, cd.ma_can_ho, ch.toa_nha, cd.so_dien_thoai,
                    ql.ma_vi_tri_co_dinh, ql.ma_khu_vuc_phan_cong,
                    vt.ten_vi_tri AS ten_vi_tri_co_dinh,
                    vt.ma_khu_vuc AS ma_khu_vuc_vi_tri,
-                   kv.ten_khu_vuc
+                   vt.trang_thai_vi_tri, kv.ten_khu_vuc, kv.trang_thai_khu_vuc
             FROM phuong_tien pt
             JOIN cu_dan cd ON cd.ma_cu_dan = pt.ma_cu_dan
-            JOIN can_ho ch ON ch.ma_can_ho = cd.ma_can_ho
+            LEFT JOIN can_ho ch ON ch.ma_can_ho = cd.ma_can_ho
             LEFT JOIN quan_ly_phuong_tien_ra_vao ql ON ql.ma_phuong_tien = pt.ma_phuong_tien
             LEFT JOIN vi_tri_do vt ON vt.ma_vi_tri = ql.ma_vi_tri_co_dinh
             LEFT JOIN khu_vuc kv ON kv.ma_khu_vuc = COALESCE(ql.ma_khu_vuc_phan_cong, vt.ma_khu_vuc)
@@ -173,6 +191,11 @@ class GateModel:
                 or ""
             )
             ma_vi_tri = resident_car.get("ma_vi_tri_co_dinh")
+            block_reason = ""
+            if resident_car.get("trang_thai_khu_vuc") == ZoneStatus.NGUNG_SU_DUNG.value:
+                block_reason = f"Khu vực '{ma_khu_vuc}' đang ngừng sử dụng."
+            elif resident_car.get("trang_thai_vi_tri") == SlotStatus.NGUNG_SU_DUNG.value:
+                block_reason = f"Ô đỗ '{ma_vi_tri}' đang ngừng sử dụng."
             return {
                 "checked_at": datetime.now().isoformat(timespec="seconds"),
                 "bien_so_xe": normalized_plate,
@@ -182,18 +205,18 @@ class GateModel:
                 "ma_phuong_tien": int(resident_car["ma_phuong_tien"]),
                 "ten_hang_dong_xe": resident_car.get("ten_hang_dong_xe") or "",
                 "mau_xe": resident_car.get("mau_xe") or "",
+                "anh_xe_base64": self._load_registered_vehicle_photo(resident_car.get("anh_xe")),
                 "chu_xe": {
-                    "ma_cu_dan": int(resident_car["ma_cu_dan"]),
                     "ho_ten": resident_car.get("ho_ten") or "",
-                    "so_dien_thoai": resident_car.get("so_dien_thoai") or "",
                     "ma_can_ho": resident_car.get("ma_can_ho") or "",
                     "toa_nha": resident_car.get("toa_nha") or "",
+                    "so_dien_thoai": resident_car.get("so_dien_thoai") or "",
                 },
                 "ma_vi_tri_co_dinh": ma_vi_tri,
                 "ten_vi_tri_co_dinh": resident_car.get("ten_vi_tri_co_dinh") or ma_vi_tri or "",
                 "ma_khu_vuc": ma_khu_vuc,
                 "ten_khu_vuc": resident_car.get("ten_khu_vuc") or ma_khu_vuc,
-                "ghi_chu": "Xe cư dân đã đăng ký — miễn thu phí lượt tại cổng.",
+                "ly_do_chan_vao": block_reason,
             }
 
         # Nhánh 2.2.3.2: Khách vãng lai (Ticketless)
@@ -203,8 +226,8 @@ class GateModel:
         )
 
         available_car_slots = db.fetch_all(
-            """
-            SELECT vt.ma_vi_tri, vt.ten_vi_tri, vt.ma_khu_vuc, vt.nhom_vi_tri,
+            f"""
+            SELECT vt.ma_vi_tri, vt.ten_vi_tri, vt.ma_khu_vuc,
                    kv.ten_khu_vuc
             FROM vi_tri_do vt
             JOIN khu_vuc kv ON kv.ma_khu_vuc = vt.ma_khu_vuc
@@ -212,8 +235,8 @@ class GateModel:
               AND kv.trang_thai_khu_vuc = %s
               AND vt.trang_thai_vi_tri = %s
               AND (kv.tong_so_cho - kv.so_xe_dang_gui) > 0
-            ORDER BY CASE WHEN vt.nhom_vi_tri = 'vi_tri_vang_lai' THEN 0 ELSE 1 END,
-                     vt.ma_vi_tri ASC
+              AND {_UNRESERVED_SLOT}
+            ORDER BY vt.ma_vi_tri ASC
             """,
             (
                 VehicleTypes.O_TO.value,
@@ -287,9 +310,13 @@ class GateModel:
             payload.update(data)
         try:
             self.session_manager.push_to_roles(
-                [Roles.QUAN_LY.value, Roles.NHAN_VIEN.value, Roles.CU_DAN.value, Roles.ADMIN.value],
+                [Roles.QUAN_LY.value, Roles.NHAN_VIEN.value, Roles.ADMIN.value],
                 PushEvents.PARKING_STATE_CHANGED,
                 payload,
+            )
+            self.session_manager.push_to_roles(
+                [Roles.CU_DAN.value], PushEvents.PARKING_STATE_CHANGED,
+                {"reason": reason, "timestamp": payload["timestamp"]},
             )
         except Exception:
             pass
@@ -298,10 +325,12 @@ class GateModel:
         self, session: ClientSession, payload: Dict[str, Any], normalized_plate: str
     ) -> Dict[str, Any]:
         """2.2.3.1 (Cư dân) & 2.2.3.2 (Vãng lai Ticketless): Ghi nhận xe vào bãi ACID."""
+        with self._shift_lock:
+            return self._confirm_gate_in(session, payload, normalized_plate)
 
-
+    def _confirm_gate_in(self, session, payload, normalized_plate) -> Dict[str, Any]:
         gate_image_b64 = payload.get("gate_image_base64") or payload.get("anh_vao_base64")
-        now_dt = datetime.now()
+        now_dt = staff_schedule.work_now()
         now_iso = now_dt.isoformat(timespec="seconds")
         ma_luot_gui = f"LG-{now_dt.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
 
@@ -311,6 +340,7 @@ class GateModel:
 
         with db.transaction() as tx:
             staff_id = self._resolve_staff_id(tx, session)
+            self._require_gate_shift(tx, session, now_dt)
             in_yard = self._check_anti_passback(tx, normalized_plate)
             if in_yard is not None:
                 raise BusinessError(
@@ -349,7 +379,8 @@ class GateModel:
                 )
                 ten_khu_vuc = resident_car.get("ten_khu_vuc") or ma_khu_vuc
 
-                if resident_car.get("ma_quan_ly_xe") is None:
+                if (resident_car.get("ma_quan_ly_xe") is None or not ma_khu_vuc
+                        or (ma_loai_xe == VehicleTypes.O_TO.value and not ma_vi_tri)):
                     raise BusinessError(
                         f"Xe cư dân {normalized_plate} chưa được phân bổ vị trí/khu vực hợp lệ trong hệ thống."
                     )
@@ -366,40 +397,46 @@ class GateModel:
                     if not zone_row or zone_row.get("trang_thai_khu_vuc") != ZoneStatus.HOAT_DONG.value:
                         raise BusinessError(f"Khu vực '{ma_khu_vuc}' hiện không hoạt động.")
 
-                saved_in_path = self._save_gate_image(
-                    gate_image_b64, self.gates_in_dir, f"in_{normalized_plate}"
-                )
-
-                tx.execute(
+                updated_vehicle = tx.execute(
                     """
                     UPDATE quan_ly_phuong_tien_ra_vao
                     SET dang_trong_bai = TRUE,
                         thoi_gian_vao = %s
-                    WHERE ma_phuong_tien = %s
+                    WHERE ma_phuong_tien = %s AND NOT dang_trong_bai
                     """,
                     (now_dt, ma_pt),
                 )
+                if updated_vehicle <= 0:
+                    raise BusinessError(f"Biển số {normalized_plate} đã được ghi nhận vào bãi.")
 
                 if ma_loai_xe == VehicleTypes.O_TO.value and ma_vi_tri:
-                    tx.execute(
+                    updated_slot = tx.execute(
                         """
                         UPDATE vi_tri_do
                         SET trang_thai_vi_tri = %s,
                             thoi_gian_cap_nhat = %s
-                        WHERE ma_vi_tri = %s
+                        WHERE ma_vi_tri = %s AND trang_thai_vi_tri IN ('trong', 'da_phan_cho')
                         """,
                         (SlotStatus.DANG_CO_XE.value, now_dt, ma_vi_tri),
                     )
+                    if updated_slot <= 0:
+                        raise BusinessError(f"Ô đỗ '{ma_vi_tri}' đang có xe hoặc ngừng sử dụng.")
 
                 if ma_khu_vuc:
-                    tx.execute(
+                    updated_zones = tx.execute(
                         """
                         UPDATE khu_vuc
-                        SET so_xe_dang_gui = LEAST(tong_so_cho, so_xe_dang_gui + 1)
-                        WHERE ma_khu_vuc = %s
+                        SET so_xe_dang_gui = so_xe_dang_gui + 1
+                        WHERE ma_khu_vuc = %s AND trang_thai_khu_vuc = %s AND so_xe_dang_gui < tong_so_cho
                         """,
-                        (ma_khu_vuc,),
+                        (ma_khu_vuc, ZoneStatus.HOAT_DONG.value),
                     )
+                    if updated_zones <= 0:
+                        raise BusinessError(f"Khu vực '{ma_khu_vuc}' đã đầy hoặc vừa ngừng hoạt động.")
+
+                saved_in_path = self._save_gate_image(
+                    gate_image_b64, self.gates_in_dir, f"in_{normalized_plate}"
+                )
 
                 result_record = {
                     "ma_luot_gui": ma_luot_gui,
@@ -407,6 +444,7 @@ class GateModel:
                     "bien_so_xe": normalized_plate,
                     "ma_loai_xe": ma_loai_xe,
                     "ma_phuong_tien": ma_pt,
+                    "ma_cu_dan": resident_car.get("ma_cu_dan"),
                     "ma_can_ho": resident_car.get("ma_can_ho") or "",
                     "ho_ten_chu_xe": resident_car.get("ho_ten") or "",
                     "ma_vi_tri": ma_vi_tri,
@@ -439,12 +477,13 @@ class GateModel:
                             FROM vi_tri_do vt
                             JOIN khu_vuc kv ON kv.ma_khu_vuc = vt.ma_khu_vuc
                             WHERE vt.ma_vi_tri = %s
+                            FOR UPDATE OF vt
                             """,
                             (req_slot,),
                         )
                     else:
                         slot_row = tx.fetch_one(
-                            """
+                            f"""
                             SELECT vt.ma_vi_tri, vt.ten_vi_tri, vt.ma_khu_vuc, vt.trang_thai_vi_tri,
                                    kv.ten_khu_vuc, kv.ma_loai_xe, kv.trang_thai_khu_vuc,
                                    kv.tong_so_cho, kv.so_xe_dang_gui
@@ -454,9 +493,10 @@ class GateModel:
                               AND kv.trang_thai_khu_vuc = %s
                               AND vt.trang_thai_vi_tri = %s
                               AND (kv.tong_so_cho - kv.so_xe_dang_gui) > 0
-                            ORDER BY CASE WHEN vt.nhom_vi_tri = 'vi_tri_vang_lai' THEN 0 ELSE 1 END,
-                                     vt.ma_vi_tri ASC
+                              AND {_UNRESERVED_SLOT}
+                            ORDER BY vt.ma_vi_tri ASC
                             LIMIT 1
+                            FOR UPDATE OF vt
                             """,
                             (
                                 VehicleTypes.O_TO.value,
@@ -484,16 +524,17 @@ class GateModel:
                     ten_khu_vuc = str(slot_row.get("ten_khu_vuc") or ma_khu_vuc)
 
                     updated_slots = tx.execute(
-                        """
-                        UPDATE vi_tri_do
+                        f"""
+                        UPDATE vi_tri_do vt
                         SET trang_thai_vi_tri = %s,
                             thoi_gian_cap_nhat = %s
                         WHERE ma_vi_tri = %s AND trang_thai_vi_tri = %s
+                          AND {_UNRESERVED_SLOT}
                         """,
                         (SlotStatus.DANG_CO_XE.value, now_dt, ma_vi_tri, SlotStatus.TRONG.value),
                     )
                     if updated_slots <= 0:
-                        raise BusinessError(f"Ô đỗ '{ma_vi_tri}' vừa được xe khác chiếm chỗ.")
+                        raise BusinessError(f"Ô đỗ '{ma_vi_tri}' đã có xe hoặc đang được giữ chỗ.")
                 else:
                     # Xe máy vãng lai: phân theo khu vực xe máy còn chỗ
                     if req_zone:
@@ -538,12 +579,12 @@ class GateModel:
                     """
                     UPDATE khu_vuc
                     SET so_xe_dang_gui = so_xe_dang_gui + 1
-                    WHERE ma_khu_vuc = %s AND so_xe_dang_gui < tong_so_cho
+                    WHERE ma_khu_vuc = %s AND so_xe_dang_gui < tong_so_cho AND trang_thai_khu_vuc = %s
                     """,
-                    (ma_khu_vuc,),
+                    (ma_khu_vuc, ZoneStatus.HOAT_DONG.value),
                 )
                 if updated_zones <= 0:
-                    raise BusinessError(f"Khu vực '{ma_khu_vuc}' đã đầy sức chứa.")
+                    raise BusinessError(f"Khu vực '{ma_khu_vuc}' đã đầy hoặc vừa ngừng hoạt động.")
 
                 saved_in_path = self._save_gate_image(
                     gate_image_b64, self.gates_in_dir, f"in_{normalized_plate}"
@@ -590,11 +631,14 @@ class GateModel:
             anh_vao=result_record["anh_vao"],
             ma_nhan_vien_vao=result_record["ma_nhan_vien_vao"],
             trang_thai=ParkingHistoryStatus.DANG_GUI.value,
+            timestamp=now_iso,
             extra={
                 "ten_khu_vuc": result_record.get("ten_khu_vuc") or "",
                 "ten_vi_tri": result_record.get("ten_vi_tri") or "",
                 "ho_ten_chu_xe": result_record.get("ho_ten_chu_xe") or "",
                 "ma_can_ho": result_record.get("ma_can_ho") or "",
+                "ma_phuong_tien": result_record.get("ma_phuong_tien"),
+                "ma_cu_dan": result_record.get("ma_cu_dan"),
             },
         )
         self.file_logger.log_audit(
@@ -626,28 +670,21 @@ class GateModel:
             "message": f"Đã mở cổng cho xe {result_record['bien_so_xe']} vào bãi ({result_record.get('ten_vi_tri') or result_record.get('ten_khu_vuc')}).",
         }
 
-    @staticmethod
-    def _load_image_base64(path_or_b64: Optional[str]) -> str:
-        if not path_or_b64:
+    def _load_registered_vehicle_photo(self, stored_path: Optional[str]) -> str:
+        if not stored_path:
             return ""
-        text = str(path_or_b64).strip()
-        if not text:
+        max_bytes = 5 * 1024 * 1024
+        try:
+            photo = (DEFAULT_CONFIG.base_dir / stored_path).resolve()
+            if not photo.is_relative_to(self.vehicle_photos_dir.resolve()):
+                return ""
+            with photo.open("rb") as image:
+                raw = image.read(max_bytes + 1)
+        except (OSError, ValueError, RuntimeError):
             return ""
-        if text.startswith("data:image/"):
-            return text.split(",", 1)[1] if "," in text else text
-        candidate = Path(text)
-        if candidate.is_file():
-            try:
-                return base64.b64encode(candidate.read_bytes()).decode("ascii")
-            except OSError:
-                return ""
-        rel = DEFAULT_CONFIG.base_dir / text
-        if rel.is_file():
-            try:
-                return base64.b64encode(rel.read_bytes()).decode("ascii")
-            except OSError:
-                return ""
-        return ""
+        if len(raw) > max_bytes:
+            return ""
+        return base64.b64encode(raw).decode("ascii")
 
     @staticmethod
     def _parse_iso_datetime(value: Any, fallback: Optional[datetime] = None) -> datetime:
@@ -685,16 +722,17 @@ class GateModel:
         img.save(buf, format="PNG")
         return base64.b64encode(buf.getvalue()).decode("ascii")
 
-    def _find_open_entry_log(self, normalized_plate: str) -> Optional[Dict[str, Any]]:
+    def _find_open_entry_log(self, normalized_plate: str, active_since) -> Optional[Dict[str, Any]]:
+        expected = self._parse_iso_datetime(active_since).isoformat(timespec="seconds") if active_since else ""
         rows = self.file_logger.query_logs(
             "parking_history",
-            filters={"bien_so_xe": normalized_plate, "trang_thai": ParkingHistoryStatus.DANG_GUI.value},
-            limit=10,
+            start_date=expected[:10], end_date=expected[:10],
+            filters={"bien_so_chinh_xac": normalized_plate, "loai_khach": "cu_dan",
+                     "trang_thai": ParkingHistoryStatus.DANG_GUI.value},
+            limit=0,
         )
-        for row in rows:
-            if normalize_plate(str(row.get("bien_so_xe") or "")) == normalized_plate:
-                return row
-        return None
+        return next((row for row in rows if not expected or
+                     str(row.get("thoi_gian_vao") or "").replace(" ", "T", 1)[:19] == expected), None)
 
     def _calculate_visitor_fee(
         self,
@@ -708,51 +746,29 @@ class GateModel:
         so_phut = max(1, int(math.ceil(diff_seconds / 60.0)))
         so_gio = max(1, int(math.ceil(so_phut / 60.0)))
 
-        pricing = db_or_tx.fetch_one(
-            """
-            SELECT ma_bang_gia, don_vi_tinh, muc_phi
-            FROM bang_gia
-            WHERE ma_loai_xe = %s
-              AND nhom_ap_dung = %s
-              AND trang_thai_gia = %s
-            ORDER BY thoi_gian_bat_dau DESC, ma_bang_gia DESC
-            LIMIT 1
-            """,
-            (
-                ma_loai_xe,
-                PricingGroups.KHACH_VANG_LAI.value,
-                PricingStatus.DANG_AP_DUNG.value,
-            ),
-        )
-
-        if pricing:
-            don_vi = str(pricing.get("don_vi_tinh") or "gio").strip().lower()
-            muc_phi = float(pricing.get("muc_phi") or 0)
-        else:
-            don_vi = "gio" if ma_loai_xe == VehicleTypes.O_TO.value else "luot"
-            muc_phi = 25000.0 if ma_loai_xe == VehicleTypes.O_TO.value else 5000.0
+        pricing = visitor_price(db_or_tx, ma_loai_xe, at=thoi_gian_ra)
+        don_vi = str(pricing.get("don_vi_tinh") or "gio").strip().lower()
+        muc_phi = Decimal(str(pricing.get("muc_phi") or 0))
+        don_gia_text = f"{muc_phi:,.2f}".rstrip("0").rstrip(".")
 
         if don_vi == "gio":
             so_don_vi = so_gio
-            so_tien = float(so_don_vi) * muc_phi
-            cong_thuc = f"{so_don_vi} giờ × {int(muc_phi):,} VNĐ/giờ"
+            cong_thuc = f"{so_don_vi} giờ × {don_gia_text} VNĐ/giờ"
         elif don_vi == "luot":
-            so_don_vi = max(1, int(math.ceil(so_gio / 4.0)))
-            so_tien = float(so_don_vi) * muc_phi
-            cong_thuc = f"{so_don_vi} lượt (block 4h) × {int(muc_phi):,} VNĐ/lượt"
+            so_don_vi = math.ceil(so_gio / 4)
+            cong_thuc = f"{so_don_vi} lượt (block 4h) × {don_gia_text} VNĐ/lượt"
         else:
-            so_don_vi = max(1, int(math.ceil(so_gio / 24.0)))
-            so_tien = float(so_don_vi) * muc_phi
-            cong_thuc = f"{so_don_vi} kỳ × {int(muc_phi):,} VNĐ"
+            so_don_vi = math.ceil(so_gio / 24)
+            cong_thuc = f"{so_don_vi} ngày (24 giờ/ngày) × {don_gia_text} VNĐ/ngày"
 
         return {
             "so_phut_gui": so_phut,
             "so_gio_gui": so_gio,
             "thoi_luong_text": self._format_duration_text(so_phut),
             "don_vi_tinh": don_vi,
-            "don_gia": muc_phi,
+            "don_gia": float(muc_phi),
             "so_don_vi": so_don_vi,
-            "so_tien_phai_thu": round(so_tien, 2),
+            "so_tien_phai_thu": float(so_don_vi * muc_phi),
             "cong_thuc_text": cong_thuc,
         }
 
@@ -762,7 +778,7 @@ class GateModel:
         """2.3.1–2.3.2: Kiểm tra xe trong bãi khi ra cổng, trả ảnh lúc vào & bảng tính phí."""
 
 
-        now_dt = datetime.now()
+        now_dt = staff_schedule.work_now()
         now_iso = now_dt.isoformat(timespec="seconds")
         db = self._db()
 
@@ -787,7 +803,7 @@ class GateModel:
         )
 
         if resident_in:
-            entry_log = self._find_open_entry_log(normalized_plate)
+            entry_log = self._find_open_entry_log(normalized_plate, resident_in.get("thoi_gian_vao"))
             entry_dt = self._parse_iso_datetime(
                 resident_in.get("thoi_gian_vao") or (entry_log or {}).get("thoi_gian_vao"),
                 fallback=now_dt,
@@ -824,7 +840,7 @@ class GateModel:
                 "so_tien_phai_thu": 0.0,
                 "cong_thuc_text": "XE CƯ DÂN — MIỄN THU PHÍ LƯỢT (0 VNĐ)",
                 "anh_cong_vao": anh_vao_path or "",
-                "anh_cong_vao_base64": self._load_image_base64(anh_vao_path),
+                "anh_cong_vao_base64": parking_image_base64(anh_vao_path),
                 "qr_payload": "",
                 "qr_image_base64": "",
             }
@@ -836,9 +852,10 @@ class GateModel:
             entry_dt = self._parse_iso_datetime(visitor.get("thoi_gian_vao"), fallback=now_dt)
             fee_info = self._calculate_visitor_fee(db, ma_loai_xe, entry_dt, now_dt)
             ma_luot_gui = str(visitor.get("ma_luot_gui") or "")
+            qr_amount = f"{fee_info['so_tien_phai_thu']:.2f}".rstrip("0").rstrip(".")
             qr_payload = (
                 f"SMARTPARKING|CHUNG_CU_DAO_TIEN|VANG_LAI|{normalized_plate}|"
-                f"{int(fee_info['so_tien_phai_thu'])}|{ma_luot_gui}"
+                f"{qr_amount}|{ma_luot_gui}"
             )
             anh_vao_path = visitor.get("anh_vao")
             return {
@@ -860,7 +877,7 @@ class GateModel:
                 "so_tien_phai_thu": fee_info["so_tien_phai_thu"],
                 "cong_thuc_text": fee_info["cong_thuc_text"],
                 "anh_cong_vao": anh_vao_path or "",
-                "anh_cong_vao_base64": self._load_image_base64(anh_vao_path),
+                "anh_cong_vao_base64": parking_image_base64(anh_vao_path),
                 "qr_payload": qr_payload,
                 "qr_image_base64": self._render_qr_base64(qr_payload),
             }
@@ -887,9 +904,11 @@ class GateModel:
                 if not raw:
                     return []
                 data = json.loads(raw)
-                return [dict(x) for x in data if isinstance(x, dict)] if isinstance(data, list) else []
-            except Exception:
-                return []
+            except (OSError, ValueError) as exc:
+                raise BusinessError("Không đọc được dữ liệu ca làm việc.") from exc
+            if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+                raise BusinessError("Dữ liệu ca làm việc không hợp lệ.")
+            return data
 
     def _save_shift_sessions(self, items: List[Dict[str, Any]]) -> None:
         with self._shift_lock:
@@ -913,6 +932,16 @@ class GateModel:
             "chuc_vu": "nhan_vien_bai_xe",
         }
 
+    def start_staff_shift(self, db, staff_id: int, now: datetime) -> Optional[Dict[str, Any]]:
+        with self._shift_lock:
+            plan = staff_schedule.start_shift(db, staff_id, now)
+            if plan is not None:
+                shift_id = f"LICH-{plan['ma_lich_ca']}"
+                if any(row.get("ma_ca_lam_viec") == shift_id and row.get("trang_thai_ca") == "da_dong"
+                       for row in self._load_shift_sessions()):
+                    return {**plan, "trang_thai_ca": "da_dong"}
+            return plan
+
     def _ensure_open_shift(
         self,
         db_or_tx: Any,
@@ -920,29 +949,46 @@ class GateModel:
         now_dt: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """Đảm bảo nhân viên có ca làm việc đang mở (lưu bền vững trong shift_sessions.json)."""
-        now_val = now_dt or datetime.now()
+        now_val = now_dt or staff_schedule.work_now()
         staff = self._resolve_staff_profile(db_or_tx, session)
         staff_id = int(staff["ma_nhan_vien"])
-        shift_code, shift_label = self._determine_shift_info(now_val)
+        plan = None
+        if session.vai_tro == Roles.NHAN_VIEN.value:
+            plan = staff_schedule.get_shift(db_or_tx, session.ma_lich_ca, staff_id)
+            if not plan or not plan.get("bat_dau_thuc_te"):
+                raise BusinessError("Phiên đăng nhập chưa gắn với ca làm việc đã xếp.")
+        starts = plan["gio_bat_dau"] if plan else now_val
+        shift_code, shift_label = self._determine_shift_info(starts)
+        scheduled_id = f"LICH-{plan['ma_lich_ca']}" if plan else None
 
         with self._shift_lock:
             shifts = self._load_shift_sessions()
             for item in shifts:
-                if int(item.get("ma_nhan_vien") or 0) == staff_id and item.get("trang_thai_ca") == "dang_mo":
+                if int(item.get("ma_nhan_vien") or 0) != staff_id:
+                    continue
+                if scheduled_id and item["ma_ca_lam_viec"] == scheduled_id:
+                    return dict(item)
+                if not scheduled_id and item.get("trang_thai_ca") == "dang_mo":
                     return dict(item)
 
             new_shift = {
-                "ma_ca_lam_viec": f"CA-{now_val.strftime('%Y%m%d%H%M%S')}-NV{staff_id}",
+                "ma_ca_lam_viec": scheduled_id or f"CA-{now_val:%Y%m%d%H%M%S}-NV{staff_id}-{uuid.uuid4().hex[:8]}",
                 "ma_nhan_vien": staff_id,
                 "ma_nhan_vien_code": staff.get("ma_nhan_vien_code") or f"NV{staff_id:03d}",
                 "ho_ten": staff.get("ho_ten") or "",
                 "ca_lam_viec": shift_code,
-                "ten_ca": shift_label,
-                "ngay_ghi_nhan": now_val.date().isoformat(),
-                "gio_bat_dau": now_val.isoformat(timespec="seconds"),
+                "ten_ca": f"Ca {starts:%H:%M} – {plan['gio_ket_thuc']:%H:%M}" if plan else shift_label,
+                "ngay_ghi_nhan": starts.date().isoformat(),
+                "gio_bat_dau": (plan["bat_dau_thuc_te"] if plan else now_val).isoformat(timespec="seconds"),
                 "gio_ket_thuc": None,
                 "trang_thai_ca": "dang_mo",
             }
+            if plan:
+                new_shift.update(
+                    ma_lich_ca=plan["ma_lich_ca"],
+                    gio_bat_dau_du_kien=starts.isoformat(timespec="seconds"),
+                    gio_ket_thuc_du_kien=plan["gio_ket_thuc"].isoformat(timespec="seconds"),
+                )
             shifts.insert(0, new_shift)
             self._save_shift_sessions(shifts)
             return dict(new_shift)
@@ -1011,14 +1057,17 @@ class GateModel:
         self, session: ClientSession, payload: Dict[str, Any], normalized_plate: str
     ) -> Dict[str, Any]:
         """2.3.3: Xác nhận thu phí (nếu vãng lai) & mở barie cổng ra ACID."""
+        with self._shift_lock:
+            return self._confirm_gate_out(session, payload, normalized_plate)
 
+    def _confirm_gate_out(self, session, payload, normalized_plate) -> Dict[str, Any]:
 
         payment_method = str(payload.get("phuong_thuc_thanh_toan") or PaymentMethods.TIEN_MAT.value).strip()
         if payment_method not in (PaymentMethods.TIEN_MAT.value, PaymentMethods.CHUYEN_KHOAN_QR.value):
             raise BusinessError("Phương thức thanh toán phải là 'tien_mat' hoặc 'chuyen_khoan_qr'.")
 
         gate_out_b64 = payload.get("gate_out_image_base64") or payload.get("gate_image_base64") or payload.get("anh_ra_base64")
-        now_dt = datetime.now()
+        now_dt = staff_schedule.work_now()
         now_iso = now_dt.isoformat(timespec="seconds")
         db = self._db()
 
@@ -1026,13 +1075,13 @@ class GateModel:
         pop_visitor_plate: Optional[str] = None
 
         with db.transaction() as tx:
-            shift_info = self._ensure_open_shift(tx, session, now_dt=now_dt)
+            shift_info = self._require_gate_shift(tx, session, now_dt)
             staff_id = int(shift_info["ma_nhan_vien"])
             ca_code = str(shift_info["ca_lam_viec"])
 
             resident_in = tx.fetch_one(
                 """
-                SELECT pt.ma_phuong_tien, pt.ma_loai_xe, pt.bien_so_xe,
+                SELECT pt.ma_phuong_tien, pt.ma_loai_xe, pt.bien_so_xe, pt.ma_cu_dan,
                        cd.ho_ten, cd.ma_can_ho,
                        ql.ma_vi_tri_co_dinh, ql.ma_khu_vuc_phan_cong, ql.thoi_gian_vao,
                        vt.ten_vi_tri AS ten_vi_tri_co_dinh,
@@ -1057,7 +1106,7 @@ class GateModel:
                     or resident_in.get("ma_khu_vuc_vi_tri")
                     or ""
                 )
-                entry_log = self._find_open_entry_log(normalized_plate)
+                entry_log = self._find_open_entry_log(normalized_plate, resident_in.get("thoi_gian_vao"))
                 entry_dt = self._parse_iso_datetime(
                     resident_in.get("thoi_gian_vao") or (entry_log or {}).get("thoi_gian_vao"),
                     fallback=now_dt,
@@ -1109,10 +1158,12 @@ class GateModel:
                     "loai_khach": "cu_dan",
                     "bien_so_xe": normalized_plate,
                     "ma_loai_xe": ma_loai_xe,
+                    "ma_phuong_tien": ma_pt,
+                    "ma_cu_dan": resident_in.get("ma_cu_dan"),
                     "ma_vi_tri": ma_vi_tri,
-                    "ten_vi_tri": resident_in.get("ten_vi_tri_co_dinh") or ma_vi_tri or "",
+                    "ten_vi_tri": (entry_log or {}).get("ten_vi_tri") or resident_in.get("ten_vi_tri_co_dinh") or ma_vi_tri or "",
                     "ma_khu_vuc": ma_khu_vuc,
-                    "ten_khu_vuc": resident_in.get("ten_khu_vuc") or ma_khu_vuc,
+                    "ten_khu_vuc": (entry_log or {}).get("ten_khu_vuc") or resident_in.get("ten_khu_vuc") or ma_khu_vuc,
                     "thoi_gian_vao": entry_dt.isoformat(timespec="seconds"),
                     "thoi_gian_ra": now_iso,
                     "anh_vao": (entry_log or {}).get("anh_vao"),
@@ -1140,6 +1191,13 @@ class GateModel:
                 entry_dt = self._parse_iso_datetime(visitor.get("thoi_gian_vao"), fallback=now_dt)
                 fee_info = self._calculate_visitor_fee(tx, ma_loai_xe, entry_dt, now_dt)
                 so_tien = float(fee_info["so_tien_phai_thu"])
+                if payload.get("so_tien_du_kien") is not None:
+                    try:
+                        quoted_fee = Decimal(str(payload["so_tien_du_kien"]))
+                    except InvalidOperation as exc:
+                        raise BusinessError("Số tiền dự kiến không hợp lệ.") from exc
+                    if not quoted_fee.is_finite() or quoted_fee != Decimal(str(so_tien)):
+                        raise GateFeeChanged("Phí gửi xe đã thay đổi. Vui lòng kiểm tra số tiền mới rồi xác nhận lại.")
                 saved_out_path = self._save_gate_image(
                     gate_out_b64, self.gates_out_dir, f"out_{normalized_plate}"
                 )
@@ -1201,9 +1259,61 @@ class GateModel:
                     "barrier_status": "OPENED",
                 }
 
+            shift_exit = {key: exit_record.get(key) for key in (
+                "ma_luot_gui", "ma_tham_chieu", "loai_khach", "bien_so_xe", "ma_loai_xe", "ma_khu_vuc",
+                "ma_vi_tri", "thoi_gian_vao", "thoi_gian_ra", "phuong_thuc_thanh_toan", "cong_thuc_text",
+                "ma_phuong_tien", "ma_cu_dan", "ma_can_ho", "ho_ten_chu_xe", "ten_khu_vuc", "ten_vi_tri",
+                "anh_vao", "anh_ra", "ma_nhan_vien_vao", "ma_ca_lam_viec", "ca_lam_viec",
+            )}
+            if not tx.execute(
+                """
+                INSERT INTO giao_dich_ra_theo_ca
+                    (ma_luot_gui, ma_ca_lam_viec, ma_nhan_vien, thoi_gian_ra, tien_thu, chi_tiet)
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb)
+                ON CONFLICT (ma_luot_gui) DO NOTHING
+                """,
+                (exit_record["ma_luot_gui"], shift_info["ma_ca_lam_viec"], staff_id, now_dt,
+                 Decimal(str(exit_record["tien_thu"])), json.dumps(shift_exit, ensure_ascii=False)),
+            ):
+                raise BusinessError("Lượt gửi này đã được ghi nhận ra bãi.")
+
         if pop_visitor_plate is not None:
             self.state_store.pop_visitor_session(pop_visitor_plate)
 
+        try:
+            self._log_gate_exit(session, exit_record)
+        except OSError:
+            try:
+                self.file_logger.log_error(
+                    noi_dung="Đã ghi sổ ca nhưng không ghi được nhật ký xe ra.",
+                    nguon="gate.out_confirm",
+                    ma_loi="GATE_EXIT_LOG_FAILED",
+                    chi_tiet={"ma_luot_gui": exit_record["ma_luot_gui"]},
+                )
+            except OSError:
+                pass
+        self._broadcast_parking_state(
+            "gate_out",
+            {
+                "bien_so_xe": exit_record["bien_so_xe"],
+                "loai_khach": exit_record["loai_khach"],
+                "tien_thu": exit_record["tien_thu"],
+                "ma_khu_vuc": exit_record["ma_khu_vuc"],
+                "ma_vi_tri": exit_record["ma_vi_tri"],
+            },
+        )
+
+        return {
+            "exit": exit_record,
+            "message": (
+                f"Đã xác nhận thu {format(exit_record['tien_thu'], ',.2f').rstrip('0').rstrip('.')} VNĐ "
+                f"và mở cổng ra cho xe {exit_record['bien_so_xe']}."
+                if exit_record["loai_khach"] == "vang_lai"
+                else f"Đã mở cổng ra cho xe cư dân {exit_record['bien_so_xe']} (Miễn phí lượt)."
+            ),
+        }
+
+    def _log_gate_exit(self, session, exit_record):
         self.file_logger.log_parking_history(
             ma_luot_gui=exit_record["ma_luot_gui"],
             loai_khach=exit_record["loai_khach"],
@@ -1219,9 +1329,11 @@ class GateModel:
             ma_nhan_vien_vao=exit_record.get("ma_nhan_vien_vao"),
             ma_nhan_vien_ra=exit_record.get("ma_nhan_vien_ra"),
             trang_thai=ParkingHistoryStatus.DA_RA_BAI.value,
+            timestamp=exit_record["thoi_gian_ra"],
             extra={
                 "phuong_thuc_thanh_toan": exit_record["phuong_thuc_thanh_toan"],
                 "ma_ca_lam_viec": exit_record["ma_ca_lam_viec"],
+                "da_ghi_so_ca": True,
                 "ca_lam_viec": exit_record["ca_lam_viec"],
                 "ma_tham_chieu": exit_record.get("ma_tham_chieu") or "",
                 "cong_thuc_text": exit_record.get("cong_thuc_text") or "",
@@ -1229,6 +1341,8 @@ class GateModel:
                 "ten_vi_tri": exit_record.get("ten_vi_tri") or "",
                 "ho_ten_chu_xe": exit_record.get("ho_ten_chu_xe") or "",
                 "ma_can_ho": exit_record.get("ma_can_ho") or "",
+                "ma_phuong_tien": exit_record.get("ma_phuong_tien"),
+                "ma_cu_dan": exit_record.get("ma_cu_dan"),
             },
         )
         self.file_logger.log_audit(
@@ -1246,73 +1360,82 @@ class GateModel:
                 "ma_ca_lam_viec": exit_record["ma_ca_lam_viec"],
             },
         )
-        self._broadcast_parking_state(
-            "gate_out",
-            {
-                "bien_so_xe": exit_record["bien_so_xe"],
-                "loai_khach": exit_record["loai_khach"],
-                "tien_thu": exit_record["tien_thu"],
-                "ma_khu_vuc": exit_record["ma_khu_vuc"],
-                "ma_vi_tri": exit_record["ma_vi_tri"],
-            },
-        )
-
-        return {
-            "exit": exit_record,
-            "message": (
-                f"Đã xác nhận thu {int(exit_record['tien_thu']):,} VNĐ và mở cổng ra cho xe {exit_record['bien_so_xe']}."
-                if exit_record["loai_khach"] == "vang_lai"
-                else f"Đã mở cổng ra cho xe cư dân {exit_record['bien_so_xe']} (Miễn phí lượt)."
-            ),
-        }
+    def _require_gate_shift(self, db_or_tx, session, now):
+        shift = self._ensure_open_shift(db_or_tx, session, now_dt=now)
+        if shift["trang_thai_ca"] != "dang_mo":
+            raise BusinessError("Ca làm việc đã kết thúc.")
+        starting = shift.get("gio_bat_dau_du_kien")
+        if starting and now < datetime.fromisoformat(starting):
+            raise BusinessError("Ca làm việc chưa đến giờ bắt đầu.")
+        ending = shift.get("gio_ket_thuc_du_kien")
+        if ending and now >= datetime.fromisoformat(ending):
+            raise BusinessError("Ca đã hết giờ. Hãy kết thúc ca để bàn giao.")
+        return shift
 
     def _collect_shift_metrics(
         self, db_or_tx: Any, shift_info: Dict[str, Any]
     ) -> Dict[str, Any]:
         """Tổng hợp KPI và danh sách giao dịch thu phí của một ca làm việc."""
+        if shift_info.get("bao_cao_chot_ca"):
+            return shift_info["bao_cao_chot_ca"]
         shift_id = str(shift_info.get("ma_ca_lam_viec") or "")
         staff_id = int(shift_info.get("ma_nhan_vien") or 0)
-        shift_date = str(shift_info.get("ngay_ghi_nhan") or datetime.now().date().isoformat())[:10]
-        ca_code = str(shift_info.get("ca_lam_viec") or "")
+        exits = {}
+        if shift_id and staff_id:
+            for row in db_or_tx.fetch_all(
+                """
+                SELECT ma_luot_gui, tien_thu, chi_tiet FROM giao_dich_ra_theo_ca
+                WHERE ma_ca_lam_viec = %s AND ma_nhan_vien = %s
+                """,
+                (shift_id, staff_id),
+            ):
+                exits[row["ma_luot_gui"]] = {**row["chi_tiet"], "tien_thu": row["tien_thu"]}
 
-        raw_logs = self.file_logger.query_logs(
-            "parking_history",
-            start_date=shift_date,
-            end_date=shift_date,
-            limit=0,
-        )
+            shift_date = str(shift_info.get("ngay_ghi_nhan") or staff_schedule.work_now().date())[:10]
+            end_date = str(shift_info.get("gio_ket_thuc") or shift_info.get("gio_ket_thuc_du_kien")
+                           or staff_schedule.work_now().date())[:10]
+            for rec in self.file_logger.query_logs(
+                "parking_history", start_date=shift_date, end_date=end_date, limit=0,
+                filters={"ma_ca_lam_viec": shift_id, "ma_nhan_vien_ra": staff_id,
+                         "trang_thai": ParkingHistoryStatus.DA_RA_BAI.value},
+            ):
+                if rec.get("ma_luot_gui") and not rec.get("da_ghi_so_ca"):
+                    exits.setdefault(rec["ma_luot_gui"], rec)
 
         transactions: List[Dict[str, Any]] = []
-        cash_total = 0.0
-        qr_total = 0.0
+        zone_reports: Dict[str, Dict[str, Any]] = {}
+        cash_total = Decimal("0")
+        qr_total = Decimal("0")
         oto_vl = 0
         xemay_vl = 0
         cu_dan_turns = 0
 
-        for rec in raw_logs:
-            if rec.get("trang_thai") != ParkingHistoryStatus.DA_RA_BAI.value:
-                continue
-            rec_shift_id = str(rec.get("ma_ca_lam_viec") or "")
-            if rec_shift_id:
-                if rec_shift_id != shift_id:
-                    continue
-            else:
-                if int(rec.get("ma_nhan_vien_ra") or 0) != staff_id or str(rec.get("ca_lam_viec") or "") != ca_code:
-                    continue
-
+        for rec in sorted(exits.values(), key=lambda row: str(row.get("thoi_gian_ra") or row.get("timestamp") or ""), reverse=True):
             loai_khach = str(rec.get("loai_khach") or "")
             ma_loai_xe = str(rec.get("ma_loai_xe") or VehicleTypes.O_TO.value)
-            tien_thu = float(rec.get("tien_thu") or 0)
+            tien_thu = Decimal(str(rec.get("tien_thu") or 0))
             method = str(rec.get("phuong_thuc_thanh_toan") or PaymentMethods.TIEN_MAT.value)
+            zone_code = rec.get("ma_khu_vuc") or ""
+            zone = zone_reports.setdefault(zone_code, {
+                "ma_khu_vuc": zone_code,
+                "so_luot_oto_vang_lai": 0,
+                "so_luot_xemay_vang_lai": 0,
+                "so_luot_xe_cu_dan": 0,
+                "tong_tien_thu_vang_lai": Decimal("0"),
+            })
 
             if loai_khach == "cu_dan":
                 cu_dan_turns += 1
+                zone["so_luot_xe_cu_dan"] += 1
                 continue
 
             if ma_loai_xe == VehicleTypes.O_TO.value:
                 oto_vl += 1
+                zone["so_luot_oto_vang_lai"] += 1
             else:
                 xemay_vl += 1
+                zone["so_luot_xemay_vang_lai"] += 1
+            zone["tong_tien_thu_vang_lai"] += tien_thu
 
             if method == PaymentMethods.CHUYEN_KHOAN_QR.value:
                 qr_total += tien_thu
@@ -1330,87 +1453,81 @@ class GateModel:
                     "ma_khu_vuc": rec.get("ma_khu_vuc") or "",
                     "ma_vi_tri": rec.get("ma_vi_tri") or "",
                     "phuong_thuc_thanh_toan": method,
-                    "tien_thu": tien_thu,
+                    "tien_thu": float(tien_thu),
                     "cong_thuc_text": rec.get("cong_thuc_text") or "",
                 }
             )
 
-        report_rows = db_or_tx.fetch_all(
-            """
-            SELECT ma_khu_vuc, so_luot_oto_vang_lai, so_luot_xemay_vang_lai,
-                   so_luot_xe_cu_dan, tong_tien_thu_vang_lai
-            FROM bao_cao_luot_va_thu_phi
-            WHERE ma_nhan_vien = %s
-              AND ngay_ghi_nhan = %s
-              AND ca_lam_viec = %s
-            ORDER BY ma_khu_vuc ASC
-            """,
-            (staff_id, shift_date, ca_code),
-        )
-        db_total_money = sum(float(r.get("tong_tien_thu_vang_lai") or 0) for r in report_rows)
-        log_total_money = cash_total + qr_total
-        # Nếu ca đã chốt có snapshot cố định thì ưu tiên snapshot/log của riêng ca đó
-        if shift_info.get("trang_thai_ca") == "da_dong" and shift_info.get("tong_doanh_thu_chot_ca") is not None:
-            tong_doanh_thu = max(log_total_money, float(shift_info.get("tong_doanh_thu_chot_ca") or 0))
-        else:
-            tong_doanh_thu = log_total_money if transactions else max(log_total_money, db_total_money)
-
         return {
             "kpi": {
-                "tong_doanh_thu": round(tong_doanh_thu, 2),
-                "doanh_thu_tien_mat": round(cash_total, 2),
-                "doanh_thu_qr": round(qr_total, 2),
+                "tong_doanh_thu": float(cash_total + qr_total),
+                "doanh_thu_tien_mat": float(cash_total),
+                "doanh_thu_qr": float(qr_total),
                 "so_luot_thu_phi": len(transactions),
                 "so_luot_oto_vang_lai": oto_vl,
                 "so_luot_xemay_vang_lai": xemay_vl,
                 "so_luot_xe_cu_dan": cu_dan_turns,
             },
             "transactions": transactions,
-            "zone_reports": report_rows,
+            "zone_reports": [
+                {**row, "tong_tien_thu_vang_lai": float(row["tong_tien_thu_vang_lai"])}
+                for code, row in sorted(zone_reports.items()) if code
+            ],
         }
 
     def shift_get_revenue(self, session, raw_ma_ca_lam_viec) -> Dict[str, Any]:
         """2.4: Lấy thông tin ca trực hiện tại, KPI doanh thu, chi tiết giao dịch & lịch sử ca."""
         self.ensure_staff_role(session)
-        db = self._db()
-        current_shift = self._ensure_open_shift(db, session)
-        staff_id = int(current_shift["ma_nhan_vien"])
+        with self._shift_lock:
+            return self._shift_get_revenue(session, raw_ma_ca_lam_viec)
 
+    def _shift_get_revenue(self, session, raw_ma_ca_lam_viec) -> Dict[str, Any]:
+        db = self._db()
         requested_shift_id = str(raw_ma_ca_lam_viec or "").strip()
-        all_shifts = [
-            s for s in self._load_shift_sessions()
-            if int(s.get("ma_nhan_vien") or 0) == staff_id
-        ]
+        if requested_shift_id and session.vai_tro == Roles.QUAN_LY.value:
+            staff_id = int(self._resolve_staff_profile(db, session)["ma_nhan_vien"])
+            current_shift = next((s for s in self._load_shift_sessions()
+                                  if s["ma_nhan_vien"] == staff_id and s["trang_thai_ca"] == "dang_mo"), {})
+        else:
+            current_shift = self._ensure_open_shift(db, session)
+            staff_id = int(current_shift["ma_nhan_vien"])
+        shifts = self._load_shift_sessions()
+        all_shifts = [s for s in shifts if int(s.get("ma_nhan_vien") or 0) == staff_id]
 
         selected_shift = current_shift
         if requested_shift_id:
-            for s in all_shifts:
-                if str(s.get("ma_ca_lam_viec") or "") == requested_shift_id:
-                    selected_shift = dict(s)
-                    break
+            result = next((s for s in shifts if s.get("ma_ca_lam_viec") == requested_shift_id), None)
+            if result is None or (result["ma_nhan_vien"] != staff_id and result.get("trang_thai_ca") != "da_dong"):
+                raise BusinessError("Không tìm thấy ca đã chốt hoặc ca của tài khoản này.")
+            selected_shift = dict(result)
 
         metrics = self._collect_shift_metrics(db, selected_shift)
 
         shift_history: List[Dict[str, Any]] = []
         for s in all_shifts[:20]:
-            s_copy = dict(s)
+            s_copy = {key: value for key, value in s.items() if key != "bao_cao_chot_ca"}
             if str(s_copy.get("ma_ca_lam_viec") or "") == str(selected_shift.get("ma_ca_lam_viec") or ""):
                 s_copy.setdefault("tong_doanh_thu_chot_ca", metrics["kpi"]["tong_doanh_thu"])
                 s_copy.setdefault("so_luot_thu_phi", metrics["kpi"]["so_luot_thu_phi"])
-            elif s_copy.get("tong_doanh_thu_chot_ca") is None:
-                m = self._collect_shift_metrics(db, s_copy)
-                s_copy["tong_doanh_thu_chot_ca"] = m["kpi"]["tong_doanh_thu"]
-                s_copy["so_luot_thu_phi"] = m["kpi"]["so_luot_thu_phi"]
             shift_history.append(s_copy)
 
+        now = staff_schedule.work_now()
         return {
-            "current_shift": current_shift,
-            "selected_shift": selected_shift,
+            "current_shift": self._shift_summary(current_shift, now),
+            "selected_shift": self._shift_summary(selected_shift, now),
             "kpi": metrics["kpi"],
             "transactions": metrics["transactions"],
             "zone_reports": metrics["zone_reports"],
             "shift_history": shift_history,
         }
+
+    @staticmethod
+    def _shift_summary(shift, now):
+        summary = {key: value for key, value in shift.items() if key != "bao_cao_chot_ca"}
+        ending = summary.get("gio_ket_thuc_du_kien")
+        if summary.get("trang_thai_ca") == "dang_mo" and ending and now >= datetime.fromisoformat(ending):
+            summary["trang_thai_ca"] = "chua_chot"
+        return summary
 
     def shift_close(self, session, raw_ma_ca_lam_viec, raw_ghi_chu) -> Dict[str, Any]:
         """2.4: Chốt ca làm việc đang mở của nhân viên và ghi nhận tổng kết bàn giao."""
@@ -1420,9 +1537,13 @@ class GateModel:
         staff_id = int(staff["ma_nhan_vien"])
         requested_shift_id = str(raw_ma_ca_lam_viec or "").strip()
         ghi_chu = str(raw_ghi_chu or "").strip()
-        now_iso = datetime.now().isoformat(timespec="seconds")
-
         with self._shift_lock:
+            now_iso = staff_schedule.work_now().isoformat(timespec="seconds")
+            if session.vai_tro == Roles.NHAN_VIEN.value:
+                current_shift = self._ensure_open_shift(db, session)
+                if requested_shift_id and requested_shift_id != current_shift["ma_ca_lam_viec"]:
+                    raise BusinessError("Chỉ có thể kết thúc ca của phiên đăng nhập hiện tại.")
+                requested_shift_id = current_shift["ma_ca_lam_viec"]
             shifts = self._load_shift_sessions()
             target_idx: Optional[int] = None
             for idx, item in enumerate(shifts):
@@ -1449,6 +1570,7 @@ class GateModel:
             target_shift["so_luot_thu_phi"] = kpi["so_luot_thu_phi"]
             target_shift["so_luot_xe_cu_dan"] = kpi["so_luot_xe_cu_dan"]
             target_shift["ghi_chu_ban_giao"] = ghi_chu
+            target_shift["bao_cao_chot_ca"] = metrics
             shifts[target_idx] = target_shift
             self._save_shift_sessions(shifts)
 
@@ -1468,13 +1590,57 @@ class GateModel:
         )
 
         return {
-            "closed_shift": target_shift,
+            "closed_shift": {key: value for key, value in target_shift.items() if key != "bao_cao_chot_ca"},
             "kpi": kpi,
             "message": (
                 f"Đã chốt {target_shift['ten_ca']} ({target_shift['ma_ca_lam_viec']}). "
-                f"Tổng bàn giao: {int(target_shift['tong_doanh_thu_chot_ca']):,} VNĐ."
+                f"Tổng bàn giao: {format(kpi['tong_doanh_thu'], ',.2f').rstrip('0').rstrip('.')} VNĐ."
             ),
         }
+
+    def shift_calendar(self, month: str, staff_id: Optional[int] = None) -> Dict[str, Any]:
+        db = self._db()
+        start, end = staff_schedule.month_bounds(month)
+        plans = staff_schedule.list_shifts(db, start, end, staff_id)
+        shifts = self._load_shift_sessions()
+        records = {shift["ma_ca_lam_viec"]: shift for shift in shifts}
+        now = staff_schedule.work_now()
+        items = []
+        for plan in plans:
+            shift_id = f"LICH-{plan['ma_lich_ca']}"
+            record = records.get(shift_id) or {}
+            if record.get("trang_thai_ca") == "da_dong":
+                status = "da_dong"
+            elif plan.get("bat_dau_thuc_te"):
+                status = "dang_mo" if now < plan["gio_ket_thuc"] else "chua_chot"
+            else:
+                status = "da_xep" if now < plan["gio_ket_thuc"] else "vang_mat"
+            items.append({**plan, "ma_ca_lam_viec": shift_id, "trang_thai_ca": status})
+
+        legacy = [
+            shift for shift in shifts
+            if not shift.get("ma_lich_ca")
+            and (staff_id is None or shift.get("ma_nhan_vien") == staff_id)
+            and str(start) <= str(shift.get("ngay_ghi_nhan") or "") < str(end)
+        ]
+        if legacy:
+            staff_ids = list({int(shift["ma_nhan_vien"]) for shift in legacy})
+            staff_phones = {
+                row["ma_nhan_vien"]: row.get("so_dien_thoai") for row in db.fetch_all(
+                    "SELECT ma_nhan_vien, so_dien_thoai FROM nhan_vien WHERE ma_nhan_vien = ANY(%s)",
+                    (staff_ids,),
+                )
+            }
+            for shift in legacy:
+                items.append({
+                    "ma_ca_lam_viec": shift["ma_ca_lam_viec"],
+                    "ho_ten": shift.get("ho_ten") or "",
+                    "so_dien_thoai": staff_phones.get(shift["ma_nhan_vien"]) or "",
+                    "gio_bat_dau": shift["gio_bat_dau"],
+                    "gio_ket_thuc": shift.get("gio_ket_thuc"),
+                    "trang_thai_ca": shift["trang_thai_ca"],
+                })
+        return {"items": sorted(items, key=lambda item: str(item["gio_bat_dau"]).replace("T", " "))}
 
     @staticmethod
     def _plate_matches_query(plate: str, query: str) -> bool:
@@ -1488,33 +1654,15 @@ class GateModel:
         p_compact = "".join(ch for ch in p_raw if ch.isalnum())
         return bool(q_compact and q_compact in p_compact)
 
-    def _build_plate_history_map(self) -> Dict[str, List[Dict[str, Any]]]:
+    def _build_plate_history_map(self, db) -> Dict[str, List[Dict[str, Any]]]:
         """Gộp lịch sử parking_history_*.jsonl theo `ma_luot_gui` và nhóm theo biển số."""
-        raw = self.file_logger.query_logs("parking_history", limit=500)
-        merged: Dict[str, Dict[str, Any]] = {}
-        for rec in reversed(raw):
-            sid = str(rec.get("ma_luot_gui") or "").strip()
-            if not sid:
-                sid = f"AUTO-{rec.get('bien_so_xe', '')}-{rec.get('timestamp', '')}"
-            existing = merged.get(sid, {})
-            combined = dict(existing)
-            for k, v in rec.items():
-                if v not in (None, "") or k not in combined:
-                    combined[k] = v
-            merged[sid] = combined
-
         by_plate: Dict[str, List[Dict[str, Any]]] = {}
-        for item in merged.values():
+        for item in parking_sessions(self.file_logger, db):
             plate = normalize_plate(str(item.get("bien_so_xe") or ""))
             if not plate:
                 continue
             by_plate.setdefault(plate, []).append(item)
 
-        for plate_list in by_plate.values():
-            plate_list.sort(
-                key=lambda x: str(x.get("thoi_gian_vao") or x.get("timestamp") or ""),
-                reverse=True,
-            )
         return by_plate
 
     def gate_lookup_vehicle(
@@ -1532,7 +1680,9 @@ class GateModel:
         limit = max(1, min(200, int(payload.get("limit") or 100)))
 
         db = self._db()
-        history_by_plate = self._build_plate_history_map()
+        history_by_plate = self._build_plate_history_map(db)
+        visitors = self.state_store.list_visitor_sessions()
+        active_plates = {normalize_plate(str(v.get("bien_so_xe") or "")) for v in visitors}
 
         results: List[Dict[str, Any]] = []
         seen_plates: set[str] = set()
@@ -1564,6 +1714,8 @@ class GateModel:
                 if not plate or not self._plate_matches_query(plate, search_plate):
                     continue
                 in_yard = bool(r.get("dang_trong_bai"))
+                if in_yard:
+                    active_plates.add(plate)
                 status_code = "dang_do_trong_bai" if in_yard else "ngoai_bai"
                 if trang_thai_filter != "all" and status_code != trang_thai_filter:
                     continue
@@ -1594,7 +1746,7 @@ class GateModel:
 
         # 2. Xe vãng lai đang gửi trong bãi (StateStore)
         if loai_khach_filter in ("all", "vang_lai") and trang_thai_filter in ("all", "dang_do_trong_bai"):
-            for v in self.state_store.list_visitor_sessions():
+            for v in visitors:
                 plate = normalize_plate(str(v.get("bien_so_xe") or ""))
                 if not plate or plate in seen_plates or not self._plate_matches_query(plate, search_plate):
                     continue
@@ -1621,26 +1773,33 @@ class GateModel:
                     }
                 )
 
-        # 3. Xe vãng lai đã ra bãi trước đó (từ parking_history)
-        if loai_khach_filter in ("all", "vang_lai") and trang_thai_filter in ("all", "ngoai_bai"):
+        # 3. Biển số lịch sử, gồm cả đăng ký cư dân đã ngừng hoặc đã đổi biển số.
+        if trang_thai_filter in ("all", "ngoai_bai"):
             for plate, hist_list in history_by_plate.items():
-                if plate in seen_plates or not self._plate_matches_query(plate, search_plate):
+                if plate in seen_plates or plate in active_plates or not self._plate_matches_query(plate, search_plate):
                     continue
                 latest = hist_list[0]
-                if str(latest.get("loai_khach") or "") != "vang_lai":
+                guest = latest.get("loai_khach")
+                if (guest not in ("cu_dan", "vang_lai") or loai_khach_filter not in ("all", guest)
+                        or latest.get("trang_thai") != ParkingHistoryStatus.DA_RA_BAI.value):
                     continue
+                resident = guest == "cu_dan"
+                apartment = latest.get("ma_can_ho") or ""
+                guest_text = "Khách vãng lai (Đã ra bãi)"
+                if resident:
+                    guest_text = f"Cư dân · Căn hộ {apartment}" if apartment else "Cư dân"
                 seen_plates.add(plate)
                 results.append(
                     {
                         "bien_so_xe": plate,
-                        "loai_khach": "vang_lai",
-                        "phan_loai_text": "Khách vãng lai (Đã ra bãi)",
+                        "loai_khach": guest,
+                        "phan_loai_text": guest_text,
                         "ma_loai_xe": str(latest.get("ma_loai_xe") or VehicleTypes.O_TO.value),
-                        "ten_hang_dong_xe": "Khách vãng lai",
+                        "ten_hang_dong_xe": "" if resident else "Khách vãng lai",
                         "mau_xe": "",
-                        "ho_ten_chu_xe": "Khách vãng lai",
+                        "ho_ten_chu_xe": (latest.get("ho_ten_chu_xe") or "") if resident else "Khách vãng lai",
                         "so_dien_thoai": "",
-                        "ma_can_ho": "",
+                        "ma_can_ho": apartment if resident else "",
                         "dang_trong_bai": False,
                         "trang_thai_hien_tai": "ngoai_bai",
                         "ma_vi_tri": latest.get("ma_vi_tri"),
@@ -1656,8 +1815,13 @@ class GateModel:
         results = results[:limit]
         for item in results:
             plate = item["bien_so_xe"]
+            plate_history = history_by_plate.get(plate, [])
+            for field in ("thoi_gian_vao", "thoi_gian_ra"):
+                latest_field = f"{field}_gan_nhat"
+                if not item[latest_field]:
+                    item[latest_field] = next((str(turn[field]) for turn in plate_history if turn.get(field)), "")
             turns = []
-            for h in history_by_plate.get(plate, [])[:10]:
+            for h in plate_history[:10]:
                 turn_data = {
                     "ma_luot_gui": h.get("ma_luot_gui") or "",
                     "loai_khach": h.get("loai_khach") or item["loai_khach"],
@@ -1668,14 +1832,14 @@ class GateModel:
                     "thoi_gian_vao": h.get("thoi_gian_vao") or "",
                     "thoi_gian_ra": h.get("thoi_gian_ra") or "",
                     "trang_thai": h.get("trang_thai") or "",
-                    "tien_thu": float(h.get("tien_thu") or 0),
+                    "tien_thu": h.get("tien_thu"),
                     "phuong_thuc_thanh_toan": h.get("phuong_thuc_thanh_toan") or "",
                     "anh_vao": h.get("anh_vao") or "",
                     "anh_ra": h.get("anh_ra") or "",
                 }
                 if include_images:
-                    turn_data["anh_vao_base64"] = self._load_image_base64(h.get("anh_vao"))
-                    turn_data["anh_ra_base64"] = self._load_image_base64(h.get("anh_ra"))
+                    turn_data["anh_vao_base64"] = parking_image_base64(h.get("anh_vao"))
+                    turn_data["anh_ra_base64"] = parking_image_base64(h.get("anh_ra"))
                 turns.append(turn_data)
             item["history"] = turns
 

@@ -17,7 +17,7 @@ Bộ test của Ny kiểm tra xử lý kết quả OCR và các màn hình trự
 - `test_01_framing_20_large_base64_packets`
 - `test_02_validators_and_base64_save`
 - `test_03_concurrent_request_response_and_server_push`
-- `test_04_session_manager_admin_rbac_and_reaper`
+- `test_04_session_manager_admin_rbac_and_revoke`
 - `test_05_state_store_persistence_and_file_logger`
 - `test_06_otp_service_4_steps_and_cooldown`
 - `test_07_monitor_admin_handler_1_1_and_4_2_to_4_4`

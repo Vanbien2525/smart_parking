@@ -9,6 +9,7 @@ import json
 import socket
 import struct
 import uuid
+from contextlib import suppress
 from typing import Any, Dict, Optional
 
 HEADER_STRUCT = struct.Struct("!I")
@@ -25,9 +26,11 @@ class Actions:
     # --- 1. Hệ thống, Dashboard & Admin (Biên - Leader) ---
     PING = "system.ping"
     DASHBOARD_SUMMARY = "manager.dashboard_summary"            # 1.1.1 - 1.1.4
+    ADMIN_SYSTEM_OVERVIEW = "admin.system_overview"
     ADMIN_LIST_ACCOUNTS = "admin.list_accounts"                # 4.2.1
     ADMIN_GET_ACCOUNT = "admin.get_account"                    # 4.2.2, 4.2.3, 4.2.4
     ADMIN_ACCOUNT_HISTORY = "admin.account_status_history"     # 4.2.5
+    ADMIN_ACCESS_MATRIX = "admin.access_matrix"
     ADMIN_LIST_SESSIONS = "admin.list_sessions"                # 4.3.1
     ADMIN_GET_SESSION = "admin.get_session"                    # 4.3.2
     ADMIN_QUERY_LOGS = "admin.query_logs"                      # 4.4.1, 4.4.2, 4.4.3
@@ -50,6 +53,7 @@ class Actions:
     HR_ACTIVATE_RESIDENT = "hr.activate_resident"
     HR_CREATE_STAFF = "hr.create_staff"
     HR_LIST_STAFF = "hr.list_staff"
+    HR_GET_STAFF = "hr.get_staff"
     HR_UPDATE_STAFF = "hr.update_staff"
     HR_DEACTIVATE_STAFF = "hr.deactivate_staff"
     HR_ACTIVATE_STAFF = "hr.activate_staff"
@@ -115,12 +119,15 @@ class Actions:
     VEHICLE_APPROVE_REQUEST = "vehicle.approve_request"
     VEHICLE_REJECT_REQUEST = "vehicle.reject_request"
     VEHICLE_RESIDENT_LOOKUP = "vehicle.resident_lookup"
+    VEHICLE_CANCEL_REQUEST = "vehicle.cancel_request"
+    VEHICLE_DELETE = "vehicle.delete"
 
     SLOT_REQUEST_RESIDENT_DATA = "slot_request.resident_data"
     SLOT_REQUEST_SUBMIT = "slot_request.submit"
     SLOT_REQUEST_MANAGER_LIST = "slot_request.manager_list"
     SLOT_REQUEST_APPROVE = "slot_request.approve"
     SLOT_REQUEST_REJECT = "slot_request.reject"
+    SLOT_REQUEST_CANCEL = "slot_request.cancel"
     ALLOCATION_REVOKE = "allocation.revoke"
 
     # --- 5. Kiểm soát Cổng Vào/Ra & Ca trực (Ny) ---
@@ -131,6 +138,9 @@ class Actions:
     GATE_LOOKUP_VEHICLE = "gate.lookup_vehicle"
     SHIFT_GET_REVENUE = "shift.get_revenue"
     SHIFT_CLOSE = "shift.close"
+    SHIFT_LIST_SCHEDULE = "shift.list_schedule"
+    SHIFT_SAVE_SCHEDULE = "shift.save_schedule"
+    SHIFT_DELETE_SCHEDULE = "shift.delete_schedule"
 
 
 class PushEvents:
@@ -138,6 +148,7 @@ class PushEvents:
     NORMAL_NOTIFICATION = "push.normal_notification"
     SESSION_REVOKED = "push.session_revoked"
     PARKING_STATE_CHANGED = "push.parking_state_changed"
+    DATA_CHANGED = "push.data_changed"
 
 
 def make_request(
@@ -183,6 +194,27 @@ def make_push(event: str, data: Optional[Dict[str, Any]] = None) -> Dict[str, An
     }
 
 
+def enable_tcp_keepalive(sock: socket.socket) -> None:
+    """Phát hiện đầu bên kia mất liên lạc mà không gửi yêu cầu nghiệp vụ."""
+    idle_seconds, interval_seconds, probes = 60, 10, 3
+    with suppress(OSError):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+
+    idle_option = getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None))
+    if idle_option is None and hasattr(socket, "SIO_KEEPALIVE_VALS"):
+        with suppress(OSError):
+            sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, idle_seconds * 1000, interval_seconds * 1000))
+
+    for option, value in (
+        (idle_option, idle_seconds),
+        (getattr(socket, "TCP_KEEPINTVL", None), interval_seconds),
+        (getattr(socket, "TCP_KEEPCNT", None), probes),
+    ):
+        if option is not None:
+            with suppress(OSError):
+                sock.setsockopt(socket.IPPROTO_TCP, option, value)
+
+
 def _recv_exact(sock: socket.socket, num_bytes: int) -> Optional[bytes]:
     """Đọc chính xác num_bytes từ TCP stream, tránh cắt gói khi đọc mạng."""
     chunks = []
@@ -211,6 +243,12 @@ def send_frame(sock: socket.socket, message: Dict[str, Any]) -> None:
 
 def recv_frame(sock: socket.socket) -> Optional[Dict[str, Any]]:
     """Đọc trọn vẹn một khung tin từ TCP socket; trả về None nếu peer đã đóng kết nối."""
+    received = recv_frame_with_size(sock)
+    return received[0] if received is not None else None
+
+
+def recv_frame_with_size(sock: socket.socket) -> tuple[Any, int] | None:
+    """Đọc gói JSON và trả cả số byte thực nhận, gồm tiền tố độ dài."""
     header = _recv_exact(sock, HEADER_STRUCT.size)
     if not header:
         return None
@@ -220,4 +258,4 @@ def recv_frame(sock: socket.socket) -> Optional[Dict[str, Any]]:
     payload = _recv_exact(sock, length)
     if not payload:
         return None
-    return json.loads(payload.decode("utf-8"))
+    return json.loads(payload.decode("utf-8")), HEADER_STRUCT.size + length

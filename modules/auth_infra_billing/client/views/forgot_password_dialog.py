@@ -1,27 +1,26 @@
 """Wizard 3 bước khôi phục mật khẩu qua OTP Email (1.2.3, 2.1.3, 3.1.3, 4.1.3–4.1.6)."""
 
-from modules.auth_infra_billing.client.controllers.forgot_password_dialog import ForgotPasswordOTPDialogController
 from typing import Optional
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from modules.auth_infra_billing.client.controllers.forgot_password_dialog import ForgotPasswordOTPDialogController
+from modules.auth_infra_billing.client.views.auth_dialog import AuthDialog
 from modules.core_network.client.network.socket_client import SocketClient
-from modules.monitoring_notify_stats.client.theme.components import SectionCard, StatusBadge, set_button_variant
-from modules.monitoring_notify_stats.client.theme.role_shell import apply_design_stylesheet
-from modules.monitoring_notify_stats.client.theme.tokens import Colors, Fonts
+from modules.monitoring_notify_stats.client.theme.tokens import Colors
 
 
-class ForgotPasswordOTPDialog(QDialog):
+class ForgotPasswordOTPDialog(AuthDialog):
     """Hộp thoại Wizard 3 bước khôi phục mật khẩu bằng mã OTP gửi qua Email."""
 
     def __init__(
@@ -29,157 +28,158 @@ class ForgotPasswordOTPDialog(QDialog):
         socket_client: Optional[SocketClient] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__("Khôi phục mật khẩu — Smart Parking", parent)
         self.controller = ForgotPasswordOTPDialogController(self, socket_client)
         self._ma_yeu_cau_otp: str = ""
         self._reset_token: str = ""
         self._cooldown_remaining: int = 0
-
-        self.setWindowTitle("Khôi phục mật khẩu qua Email OTP")
-        self.setMinimumSize(460, 380)
-        self.setModal(True)
-        apply_design_stylesheet(self)
 
         self._countdown_timer = QTimer(self)
         self._countdown_timer.setInterval(1000)
         self._countdown_timer.timeout.connect(self._on_tick_cooldown)
 
         self._build_ui()
+        self._set_step(0)
+        if isinstance(parent, AuthDialog):
+            self._set_auth_layout(parent._phone_mode, parent.size())
+        else:
+            self._set_auth_layout(self._default_phone_mode())
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
-        root.setSpacing(12)
+        layout = self._form_layout
+        title = QLabel("Quên mật khẩu", self._form)
+        title.setObjectName("RecoveryHeading")
+        title.setWordWrap(True)
+        layout.addWidget(title)
+        layout.addSpacing(13)
 
-        # Thanh chỉ báo bước
         step_row = QHBoxLayout()
-        step_row.setSpacing(8)
-        self.badge_step1 = StatusBadge("1. Nhập Email", "primary")
-        self.badge_step2 = StatusBadge("2. Xác minh OTP", "neutral")
-        self.badge_step3 = StatusBadge("3. Mật khẩu mới", "neutral")
-        step_row.addWidget(self.badge_step1)
-        step_row.addWidget(self.badge_step2)
-        step_row.addWidget(self.badge_step3)
-        step_row.addStretch(1)
-        root.addLayout(step_row)
+        step_row.setSpacing(5)
+        self._step_labels = [QLabel(text, self._form) for text in ("1. Email", "2. OTP", "3. Mật khẩu")]
+        for label in self._step_labels:
+            label.setObjectName("RecoveryStep")
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            step_row.addWidget(label, 1)
+        layout.addLayout(step_row)
+        layout.addSpacing(17)
 
-        self.lbl_feedback = QLabel("")
-        self.lbl_feedback.setWordWrap(True)
-        self.lbl_feedback.setVisible(False)
-        root.addWidget(self.lbl_feedback)
-
-        self.stack = QStackedWidget()
+        self.stack = QStackedWidget(self._form)
         self.stack.addWidget(self._build_step1_email())
         self.stack.addWidget(self._build_step2_otp())
         self.stack.addWidget(self._build_step3_reset())
-        root.addWidget(self.stack, 1)
+        layout.addWidget(self.stack)
+
+        self.lbl_feedback = QLabel(self._form)
+        self.lbl_feedback.setWordWrap(True)
+        self.lbl_feedback.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_feedback.hide()
+        layout.addWidget(self.lbl_feedback)
+        layout.addSpacing(6)
+
+        back = self._button("Quay lại đăng nhập", self._form, "LoginForgot")
+        back.clicked.connect(self.reject)
+        layout.addWidget(back, alignment=Qt.AlignmentFlag.AlignHCenter)
 
     def _build_step1_email(self) -> QWidget:
-        card = SectionCard(
-            title="Bước 1: Nhập Email tài khoản",
-            subtitle="Hệ thống sẽ gửi mã OTP 6 chữ số đến email đã đăng ký (4.1.3)",
-        )
-        lbl = QLabel("Địa chỉ Email")
-        lbl.setStyleSheet(f"font-weight: 600; color: {Colors.TEXT_PRIMARY}; border: none;")
-        self.txt_email = QLineEdit()
-        self.txt_email.setPlaceholderText("Ví dụ: quanly01@daotien.vn")
+        page, layout = self._step_page()
+        self.txt_email = self._input(page, "Nhập email đã đăng ký")
+        self.txt_email.setInputMethodHints(Qt.InputMethodHint.ImhEmailCharactersOnly)
         self.txt_email.returnPressed.connect(self.controller._on_send_otp)
-
-        card.body_layout.addWidget(lbl)
-        card.body_layout.addWidget(self.txt_email)
-        card.body_layout.addStretch(1)
-
-        row = QHBoxLayout()
-        btn_cancel = QPushButton("Hủy")
-        set_button_variant(btn_cancel, "default", "sm")
-        btn_cancel.clicked.connect(self.reject)
-
-        self.btn_send_otp = QPushButton("Gửi mã OTP")
-        set_button_variant(self.btn_send_otp, "primary", "md")
+        self._add_field(layout, "Địa chỉ email", self.txt_email)
+        layout.addSpacing(8)
+        layout.addWidget(self._hint("Mã OTP sẽ được gửi tới email này.", page))
+        layout.addSpacing(15)
+        self.btn_send_otp = self._button("Gửi mã OTP", page)
         self.btn_send_otp.clicked.connect(self.controller._on_send_otp)
-
-        row.addWidget(btn_cancel)
-        row.addStretch(1)
-        row.addWidget(self.btn_send_otp)
-        card.body_layout.addLayout(row)
-        return card
+        layout.addWidget(self.btn_send_otp)
+        layout.addStretch(1)
+        return page
 
     def _build_step2_otp(self) -> QWidget:
-        card = SectionCard(
-            title="Bước 2: Nhập mã OTP 6 chữ số",
-            subtitle="Kiểm tra hộp thư đến và nhập mã xác thực (4.1.4 – 4.1.5)",
-        )
-        self.lbl_otp_target = QLabel("Đã gửi mã OTP tới email.")
-        self.lbl_otp_target.setStyleSheet(f"font-size: 12.5px; color: {Colors.TEXT_SECONDARY}; border: none;")
-
-        self.txt_otp = QLineEdit()
+        page, layout = self._step_page()
+        self.lbl_otp_target = self._hint("Nhập mã OTP đã gửi qua email.", page)
+        layout.addWidget(self.lbl_otp_target)
+        layout.addSpacing(10)
+        self.txt_otp = self._input(page, "Nhập 6 chữ số")
+        self.txt_otp.setObjectName("RecoveryCode")
         self.txt_otp.setMaxLength(6)
-        self.txt_otp.setPlaceholderText("Nhập 6 chữ số OTP...")
-        self.txt_otp.setStyleSheet(
-            f"font-family: {Fonts.MONO_FAMILY}; font-size: 18px; font-weight: 700; letter-spacing: 4px;"
-        )
+        self.txt_otp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.txt_otp.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
         self.txt_otp.returnPressed.connect(self.controller._on_verify_otp)
+        self._add_field(layout, "Mã xác thực", self.txt_otp)
+        layout.addSpacing(15)
 
-        card.body_layout.addWidget(self.lbl_otp_target)
-        card.body_layout.addWidget(self.txt_otp)
-        card.body_layout.addStretch(1)
-
-        row = QHBoxLayout()
-        self.btn_resend = QPushButton("Gửi lại OTP")
-        set_button_variant(self.btn_resend, "default", "sm")
-        self.btn_resend.clicked.connect(self.controller._on_resend_otp)
-
-        self.btn_verify_otp = QPushButton("Xác minh OTP")
-        set_button_variant(self.btn_verify_otp, "primary", "md")
+        self.btn_verify_otp = self._button("Xác minh OTP", page)
         self.btn_verify_otp.clicked.connect(self.controller._on_verify_otp)
+        layout.addWidget(self.btn_verify_otp)
 
-        row.addWidget(self.btn_resend)
-        row.addStretch(1)
-        row.addWidget(self.btn_verify_otp)
-        card.body_layout.addLayout(row)
-        return card
+        self.btn_resend = self._button("Gửi lại OTP", page, "LoginForgot")
+        self.btn_resend.clicked.connect(self.controller._on_resend_otp)
+        layout.addWidget(self.btn_resend, alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+        return page
 
     def _build_step3_reset(self) -> QWidget:
-        card = SectionCard(
-            title="Bước 3: Đặt lại mật khẩu mới",
-            subtitle="Sau khi đổi thành công, mọi phiên đăng nhập cũ sẽ được thu hồi (4.1.6)",
-        )
-        lbl1 = QLabel("Mật khẩu mới (tối thiểu 6 ký tự)")
-        lbl1.setStyleSheet(f"font-weight: 600; color: {Colors.TEXT_PRIMARY}; border: none;")
-        self.txt_new_pw = QLineEdit()
+        page, layout = self._step_page()
+        self.txt_new_pw = self._input(page, "Tối thiểu 6 ký tự")
         self.txt_new_pw.setEchoMode(QLineEdit.EchoMode.Password)
-
-        lbl2 = QLabel("Xác nhận mật khẩu mới")
-        lbl2.setStyleSheet(f"font-weight: 600; color: {Colors.TEXT_PRIMARY}; border: none;")
-        self.txt_confirm_pw = QLineEdit()
+        self._add_field(layout, "Mật khẩu mới", self.txt_new_pw)
+        layout.addSpacing(12)
+        self.txt_confirm_pw = self._input(page, "Nhập lại mật khẩu mới")
         self.txt_confirm_pw.setEchoMode(QLineEdit.EchoMode.Password)
         self.txt_confirm_pw.returnPressed.connect(self.controller._on_reset_password)
-
-        card.body_layout.addWidget(lbl1)
-        card.body_layout.addWidget(self.txt_new_pw)
-        card.body_layout.addWidget(lbl2)
-        card.body_layout.addWidget(self.txt_confirm_pw)
-        card.body_layout.addStretch(1)
-
-        row = QHBoxLayout()
-        row.addStretch(1)
-        self.btn_reset_pw = QPushButton("Hoàn tất đặt lại mật khẩu")
-        set_button_variant(self.btn_reset_pw, "success", "md")
+        self._add_field(layout, "Xác nhận mật khẩu", self.txt_confirm_pw)
+        layout.addSpacing(15)
+        self.btn_reset_pw = self._button("Đặt lại mật khẩu", page)
         self.btn_reset_pw.clicked.connect(self.controller._on_reset_password)
-        row.addWidget(self.btn_reset_pw)
-        card.body_layout.addLayout(row)
-        return card
+        layout.addWidget(self.btn_reset_pw)
+        layout.addStretch(1)
+        return page
+
+    @staticmethod
+    def _step_page() -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        return page, layout
+
+    @staticmethod
+    def _input(parent: QWidget, placeholder: str) -> QLineEdit:
+        field = QLineEdit(parent)
+        field.setProperty("loginField", True)
+        field.setMinimumHeight(44)
+        field.setPlaceholderText(placeholder)
+        return field
+
+    @staticmethod
+    def _hint(text: str, parent: QWidget) -> QLabel:
+        label = QLabel(text, parent)
+        label.setObjectName("RecoveryHint")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        return label
+
+    @staticmethod
+    def _button(text: str, parent: QWidget, object_name: str = "LoginSubmit") -> QPushButton:
+        button = QPushButton(text, parent)
+        button.setObjectName(object_name)
+        button.setMinimumHeight(44)
+        button.setAutoDefault(False)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        return button
 
     def _set_step(self, step_index: int) -> None:
+        for idx, label in enumerate(self._step_labels):
+            phase = "current" if idx == step_index else "done" if idx < step_index else "pending"
+            label.setProperty("phase", phase)
+            label.style().unpolish(label)
+            label.style().polish(label)
+            policy = QSizePolicy.Policy.Preferred if idx == step_index else QSizePolicy.Policy.Ignored
+            self.stack.widget(idx).setSizePolicy(QSizePolicy.Policy.Expanding, policy)
         self.stack.setCurrentIndex(step_index)
-        badges = (self.badge_step1, self.badge_step2, self.badge_step3)
-        for idx, badge in enumerate(badges):
-            if idx < step_index:
-                badge.set_variant("success")
-            elif idx == step_index:
-                badge.set_variant("primary")
-            else:
-                badge.set_variant("neutral")
+        self.stack.updateGeometry()
+        (self.txt_email, self.txt_otp, self.txt_new_pw)[step_index].setFocus()
 
     def _show_feedback(self, message: str, is_error: bool = True) -> None:
         if is_error:
@@ -188,7 +188,7 @@ class ForgotPasswordOTPDialog(QDialog):
             bg, text, border = Colors.SUCCESS_BG, Colors.SUCCESS_TEXT, Colors.SUCCESS_BORDER
         self.lbl_feedback.setStyleSheet(
             f"background-color: {bg}; color: {text}; border: 1px solid {border}; "
-            "border-radius: 8px; padding: 8px 10px; font-size: 12px; font-weight: 600;"
+            "border-radius: 6px; padding: 7px 9px; margin-top: 8px; font-size: 12px;"
         )
         self.lbl_feedback.setText(message)
         self.lbl_feedback.setVisible(True)
@@ -219,7 +219,6 @@ class ForgotPasswordOTPDialog(QDialog):
             self.btn_resend.setEnabled(True)
             self.btn_resend.setText("Gửi lại OTP")
 
-
-    def closeEvent(self, event: object) -> None:
+    def done(self, result: int) -> None:
         self._countdown_timer.stop()
-        super().closeEvent(event)  # type: ignore[arg-type]
+        super().done(result)

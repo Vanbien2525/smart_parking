@@ -1,0 +1,83 @@
+QFrame#SectionCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+QScrollArea#LocationScroll, QWidget#LocationList {
+    background-color: transparent;
+    border: none;
+}
+
+QFrame#VehicleLocationCard {
+    background-color: #F5F4F0;
+    border: 1px solid #BECFC6;
+    border-radius: 10px;
+}
+
+QFrame#VehicleLocationCard[vehicleSelected="true"] {
+    background-color: #D8E4DF;
+    border-left: 3px solid #D9B061;
+}
+
+QLabel#LocationPlate {
+    background-color: #FCFBF8;
+    color: #24392F;
+    border: 1px solid #93AA9C;
+    border-radius: 6px;
+    padding: 4px 9px;
+}
+
+QLabel#VehiclePresence {
+    background-color: #F5F4F0;
+    color: #465E52;
+    border: 1px solid #BECFC6;
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#VehiclePresence[inGarage="true"] {
+    background-color: #1F6F54;
+    color: #F5F4F0;
+    border-color: #1F6F54;
+}
+
+QLabel#LocationVehicleName, QLabel#LocationSlot {
+    color: #24392F;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QLabel#LocationSlot {
+    color: #1F6F54;
+    font-size: 12px;
+}
+
+QLabel#LocationTime {
+    color: #465E52;
+    font-size: 12px;
+}
+
+QFrame#LocationEmpty {
+    background-color: #F5F4F0;
+    border: 1px dashed #93AA9C;
+    border-radius: 10px;
+}
+
+QLabel#LocationMapWarning {
+    background-color: #F1E8D6;
+    color: #654A22;
+    border-left: 3px solid #D9B061;
+    border-radius: 4px;
+    padding: 5px 8px;
+}
+

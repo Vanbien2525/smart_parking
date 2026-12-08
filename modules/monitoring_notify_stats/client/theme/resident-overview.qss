@@ -1,0 +1,106 @@
+QScrollArea#ResidentOverview {
+    background-color: transparent;
+}
+
+QLabel, QLineEdit, QListWidget, QPushButton {
+    font-family: "Times New Roman";
+    font-size: 16px;
+}
+
+QPushButton#OverviewCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+    padding: 0;
+}
+
+QPushButton#OverviewCard:hover {
+    background-color: rgba(252, 251, 248, 241);
+}
+
+QPushButton#OverviewCard:focus {
+    border-color: #1F6F54;
+    border-top-color: #D9B061;
+}
+
+QLabel#OverviewCardTitle {
+    color: #1F6F54;
+    font-weight: 700;
+}
+
+QLabel[overviewEmphasis="true"] {
+    color: #1F6F54;
+    font-weight: 700;
+}
+
+QLabel#OverviewProfileName {
+    color: #1F6F54;
+    font-size: 26px;
+}
+
+QLabel#OverviewAvatar {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+    border: 1px solid #D9B061;
+    border-radius: 60px;
+    font-size: 39px;
+    font-weight: 700;
+}
+
+QFrame#OverviewVehicle {
+    background-color: rgba(216, 228, 223, 166);
+    border: 1px solid #D0DCD4;
+    border-radius: 9px;
+}
+
+QLabel#OverviewVehicleImage {
+    background-color: #F5F4F0;
+    color: #50685A;
+    border-radius: 9px;
+    font-size: 13px;
+}
+
+QLabel[overviewStatus="true"] {
+    background-color: transparent;
+    color: #465E52;
+    border: none;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QLabel#OverviewVehicleStatus[parked="true"] {
+    color: #1F6F54;
+}
+
+QLabel#OverviewTotal {
+    color: #1F6F54;
+    font-size: 34px;
+}
+
+QLabel#OverviewNote, QLabel#OverviewBillHistory {
+    color: #465E52;
+}
+
+QLabel#OverviewBillHistory {
+    border-top: 1px solid #D9B061;
+    padding-top: 7px;
+}
+
+QFrame#OverviewNotice {
+    border-bottom: 1px solid #D8E4DF;
+}
+
+QLabel#OverviewNoticeIcon {
+    background-color: #D8E4DF;
+    border-radius: 15px;
+}
+
+QListWidget {
+    background-color: #FCFBF8;
+    color: #24392F;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}

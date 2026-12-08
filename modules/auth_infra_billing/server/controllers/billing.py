@@ -57,7 +57,9 @@ class BillingController:
         ky_thu = str(payload.get("ky_thu_thang_nam") or "").strip()
         trang_thai = str(payload.get("trang_thai_hoa_don") or "").strip()
         keyword = str(payload.get("keyword") or payload.get("ma_can_ho") or "").strip()
-        return self.model.list_receivables(ky_thu, trang_thai, keyword)
+        return self.model.list_receivables(ky_thu, trang_thai, keyword,
+                                           tu_ngay=str(payload.get("tu_ngay") or "").strip(),
+                                           den_ngay=str(payload.get("den_ngay") or "").strip())
 
     def list_collected(
         self, _session: ClientSession, payload: Dict[str, Any]
@@ -72,7 +74,8 @@ class BillingController:
         self, _session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
         ky_thu = str(payload.get("ky_thu_thang_nam") or "").strip()
-        return self.model.billing_summary(ky_thu)
+        return self.model.billing_summary(ky_thu, tu_ngay=str(payload.get("tu_ngay") or "").strip(),
+                                          den_ngay=str(payload.get("den_ngay") or "").strip())
 
     def get_transaction_detail(
         self, _session: ClientSession, payload: Dict[str, Any]
@@ -146,21 +149,21 @@ def register_billing_routes(
     router.register(
         Actions.BILLING_CREATE_QR_PAYMENT,
         controller.create_qr_payment,
-        allowed_roles=[Roles.CU_DAN.value, Roles.QUAN_LY.value],
+        allowed_roles=[Roles.CU_DAN.value],
         is_mutation=True,
         require_auth=True,
     )
     router.register(
         Actions.BILLING_COMPLETE_QR_PAYMENT,
         controller.complete_qr_payment,
-        allowed_roles=[Roles.CU_DAN.value, Roles.QUAN_LY.value],
+        allowed_roles=[Roles.CU_DAN.value],
         is_mutation=True,
         require_auth=True,
     )
     router.register(
         Actions.BILLING_CONFIRM_CASH_PAYMENT,
         controller.confirm_cash_payment,
-        allowed_roles=[Roles.QUAN_LY.value, Roles.NHAN_VIEN.value],
+        allowed_roles=[Roles.NHAN_VIEN.value],
         is_mutation=True,
         require_auth=True,
     )

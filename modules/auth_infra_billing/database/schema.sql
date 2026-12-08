@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS can_ho (
 -- (FK #1 -> tai_khoan, FK #2 -> can_ho)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS cu_dan (
+    anh_dai_dien TEXT,
     ma_cu_dan INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     ma_tai_khoan INT NOT NULL UNIQUE,
     ma_can_ho VARCHAR(20) NOT NULL,
@@ -58,6 +59,7 @@ CREATE TABLE IF NOT EXISTS cu_dan (
 -- (FK #3 -> tai_khoan)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS nhan_vien (
+    anh_dai_dien TEXT,
     ma_nhan_vien INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     ma_tai_khoan INT NOT NULL UNIQUE,
     ma_nhan_vien_code VARCHAR(20) NOT NULL UNIQUE,
@@ -66,6 +68,7 @@ CREATE TABLE IF NOT EXISTS nhan_vien (
     so_dien_thoai VARCHAR(15) NOT NULL,
     email VARCHAR(100) NOT NULL UNIQUE,
     chuc_vu VARCHAR(30) NOT NULL,
+    dia_chi VARCHAR(255),
     CONSTRAINT fk_nhan_vien_tai_khoan
         FOREIGN KEY (ma_tai_khoan) REFERENCES tai_khoan (ma_tai_khoan)
 );
@@ -94,6 +97,7 @@ CREATE TABLE IF NOT EXISTS khu_vuc (
     trang_thai_khu_vuc VARCHAR(25) NOT NULL DEFAULT 'hoat_dong'
         CHECK (trang_thai_khu_vuc IN ('hoat_dong', 'ngung_su_dung')),
     ly_do_ngung VARCHAR(255),
+    ly_do_hoat_dong_lai VARCHAR(255),
     CONSTRAINT fk_khu_vuc_loai_phuong_tien
         FOREIGN KEY (ma_loai_xe) REFERENCES loai_phuong_tien (ma_loai_xe)
 );
@@ -111,6 +115,7 @@ CREATE TABLE IF NOT EXISTS vi_tri_do (
     trang_thai_vi_tri VARCHAR(25) NOT NULL DEFAULT 'trong'
         CHECK (trang_thai_vi_tri IN ('trong', 'da_phan_cho', 'dang_co_xe', 'ngung_su_dung')),
     ly_do_ngung VARCHAR(255),
+    ly_do_hoat_dong_lai VARCHAR(255),
     thoi_gian_cap_nhat TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_vi_tri_do_khu_vuc
         FOREIGN KEY (ma_khu_vuc) REFERENCES khu_vuc (ma_khu_vuc)
@@ -141,6 +146,8 @@ CREATE TABLE IF NOT EXISTS phan_bo_cho_do (
 -- (FK #8 -> cu_dan, FK #9 -> loai_phuong_tien)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS phuong_tien (
+    ho_so_xe JSONB,
+    da_xoa BOOLEAN NOT NULL DEFAULT FALSE,
     ma_phuong_tien INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     ma_cu_dan INT NOT NULL,
     ma_loai_xe VARCHAR(20) NOT NULL,
@@ -161,15 +168,17 @@ CREATE TABLE IF NOT EXISTS phuong_tien (
 -- (FK #10 -> cu_dan, FK #11 -> phuong_tien, FK #12 -> nhan_vien)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS yeu_cau_dang_ky_xe (
+    chi_tiet_dang_ky JSONB,
+    ho_so_truoc_dang_ky JSONB,
     ma_yeu_cau_xe INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     ma_cu_dan INT NOT NULL,
     ma_phuong_tien INT NOT NULL,
     loai_yeu_cau VARCHAR(30) NOT NULL
-        CHECK (loai_yeu_cau IN ('dang_ky_moi', 'chinh_sua_thong_tin', 'ngung_dang_ky')),
+        CHECK (loai_yeu_cau IN ('dang_ky_moi', 'chinh_sua_thong_tin', 'ngung_dang_ky', 'hoat_dong_lai')),
     vi_tri_mong_muon VARCHAR(100),
     noi_dung_thay_doi VARCHAR(500),
     trang_thai_duyet VARCHAR(25) NOT NULL DEFAULT 'cho_duyet'
-        CHECK (trang_thai_duyet IN ('cho_duyet', 'da_duyet', 'tu_choi')),
+        CHECK (trang_thai_duyet IN ('cho_duyet', 'da_duyet', 'tu_choi', 'da_huy')),
     ma_nhan_vien_duyet INT,
     ly_do_phan_hoi VARCHAR(255),
     ngay_gui_yeu_cau TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -190,6 +199,7 @@ CREATE TABLE IF NOT EXISTS yeu_cau_mua_them_cho (
     ma_cu_dan INT NOT NULL,
     ma_can_ho VARCHAR(20) NOT NULL,
     nhu_cau_vi_tri VARCHAR(255) NOT NULL,
+    ma_vi_tri_mong_muon VARCHAR(20),
     ly_do_mua_them VARCHAR(255) NOT NULL,
     trang_thai_duyet VARCHAR(25) NOT NULL DEFAULT 'cho_duyet'
         CHECK (trang_thai_duyet IN ('cho_duyet', 'da_duyet', 'tu_choi', 'da_huy')),
@@ -280,6 +290,7 @@ CREATE TABLE IF NOT EXISTS hoa_don_thang (
     so_cho_oto_mua_them INT NOT NULL DEFAULT 0 CHECK (so_cho_oto_mua_them >= 0),
     so_luong_xe_may INT NOT NULL DEFAULT 0 CHECK (so_luong_xe_may >= 0),
     tong_tien_phai_thu NUMERIC(14, 2) NOT NULL DEFAULT 0 CHECK (tong_tien_phai_thu >= 0),
+    don_gia_da_ap_dung JSONB,
     trang_thai_hoa_don VARCHAR(25) NOT NULL DEFAULT 'chua_thanh_toan'
         CHECK (trang_thai_hoa_don IN ('chua_thanh_toan', 'da_thanh_toan', 'qua_han')),
     ngay_tao_hoa_don TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

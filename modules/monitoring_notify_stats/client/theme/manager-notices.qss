@@ -1,0 +1,121 @@
+QLabel, QPushButton, QLineEdit, QTextEdit, QComboBox, QAbstractItemView, QHeaderView, QToolTip {
+    font-family: "Times New Roman";
+    font-size: 15px;
+    color: #24392F;
+}
+
+QDialog#ManagerNoticeDialog {
+    background-color: #F5F4F0;
+}
+
+QFrame#SectionCard {
+    background-color: rgba(252, 251, 248, 230);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QFrame#SectionCard[urgent="true"] {
+    border-top-color: #D9B061;
+}
+
+QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+QLabel.CardSubtitle, QLabel#NoticeSentTime {
+    color: #465E52;
+}
+
+QComboBox, QLineEdit, QTextEdit, QPushButton[variant="default"] {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+QComboBox, QLineEdit, QPushButton {
+    min-height: 22px;
+}
+
+QComboBox:focus, QLineEdit:focus, QTextEdit:focus, QPushButton[variant="default"]:hover {
+    border: 1px solid #1F6F54;
+    background-color: #FCFBF8;
+}
+
+QComboBox {
+    padding-right: 28px;
+}
+
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 23px;
+    border: none;
+    background: transparent;
+}
+
+QComboBox::down-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+    width: 12px;
+    height: 12px;
+}
+
+QComboBox QAbstractItemView, QTextEdit {
+    background-color: #FCFBF8;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QPushButton[variant="danger"] {
+    padding: 7px 12px;
+    background-color: #D9B061;
+    color: #302517;
+    border: 1px solid #B58C45;
+    border-radius: 8px;
+}
+
+QPushButton[variant="danger"]:hover {
+    background-color: #E4BF76;
+}
+
+QPushButton[variant="danger"]:pressed {
+    background-color: #C99E50;
+}
+
+QPushButton[variant="danger"]:focus {
+    border-color: #815516;
+}
+
+QPushButton[variant="danger"]:disabled {
+    background-color: #EAECE6;
+    color: #5A675D;
+    border-color: #C9D4CB;
+}
+
+QPushButton[variant="primary"] {
+    padding: 6px 14px;
+    border-radius: 8px;
+}
+
+QHeaderView::section {
+    font-size: 13px;
+    padding: 9px 10px;
+}
+
+QScrollBar::handle {
+    background-color: #AEC4B8;
+    border-radius: 4px;
+}
+
+QScrollBar::handle:hover {
+    background-color: #7F9E8E;
+}
+
+QToolTip {
+    background-color: #F5F4F0;
+    border: 1px solid #BECFC6;
+    padding: 5px;
+}

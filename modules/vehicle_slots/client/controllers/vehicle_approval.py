@@ -1,5 +1,6 @@
 from typing import Any, Dict
-from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QDialog
+from modules.vehicle_slots.client.controllers.slot_picker import SlotPickerController
 from modules.vehicle_slots.client.views.slot_picker_dialog import SlotPickerDialog
 from modules.monitoring_notify_stats.client.theme.components import ToastNotification
 from modules.core_network.shared.constants import RequestStatus, VehicleRequestTypes
@@ -8,200 +9,115 @@ from modules.core_network.client.controllers.view_controller import ViewControll
 
 
 class VehicleApprovalController(ViewController):
-    def refresh_vehicle_requests(self) -> None:
+    def _request_filters(self) -> Dict[str, Any]:
         view = self.view
+        return {
+            "trang_thai_duyet": view.cbo_v_status.currentData(),
+            "loai_yeu_cau": view.cbo_v_type.currentData(),
+            "ma_loai_xe": view.cbo_v_vehicle_type.currentData(),
+            "keyword": view.txt_v_kw.text().strip(),
+        }
+
+    def refresh_requests(self) -> None:
         if self.socket_client is None or not self.socket_client.is_connected():
             return
-        resp = self.socket_client.call(
-            Actions.VEHICLE_MANAGER_LIST_REQUESTS,
-            {
-                "trang_thai_duyet": view.cbo_v_status.currentData(),
-                "loai_yeu_cau": view.cbo_v_type.currentData(),
-                "ma_loai_xe": view.cbo_v_vehicle_type.currentData(),
-                "keyword": view.txt_v_kw.text().strip(),
-            },
-        )
-        if resp.get("ok") and isinstance(resp.get("data"), dict):
-            view.set_vehicle_requests(resp["data"].get("items") or [])
-
-    def refresh_extra_slots(self) -> None:
-        view = self.view
-        if self.socket_client is None or not self.socket_client.is_connected():
-            return
-        resp = self.socket_client.call(
-            Actions.SLOT_REQUEST_MANAGER_LIST,
-            {
-                "trang_thai_duyet": view.cbo_es_status.currentData(),
-                "keyword": view.txt_es_kw.text().strip(),
-            },
-        )
-        if resp.get("ok") and isinstance(resp.get("data"), dict):
-            data = resp["data"]
-            view.set_extra_slots_data(
-                requests=data.get("requests") or [],
-                allocations=data.get("allocations") or [],
-            )
-
-    def _approve_vehicle_req(self) -> None:
-        view = self.view
-        from modules.vehicle_slots.client.views.vehicle_approval_view import _REQ_TYPE_LABELS
-
-        req = view._selected_vehicle_req
-        if not req or self.socket_client is None:
-            return
-
-        payload: Dict[str, Any] = {"ma_yeu_cau_xe": req["ma_yeu_cau_xe"]}
-        if req.get("loai_yeu_cau") == VehicleRequestTypes.DANG_KY_MOI.value:
-            dlg = SlotPickerDialog(
-                title="Duyệt Đăng ký Phương tiện & Phân bổ Chỗ đỗ (1.4.2)",
-                ma_loai_xe=str(req.get("ma_loai_xe") or "O_TO"),
-                ma_can_ho=str(req.get("ma_can_ho") or ""),
-                summary_info=req,
-                socket_client=self.socket_client,
-                ma_phuong_tien=req.get("ma_phuong_tien"),
-                show_cavet_panel=True,
-                parent=view,
-            )
-            if dlg.exec() != QDialog.DialogCode.Accepted:
+        filters = self._request_filters()
+        kind = filters["loai_yeu_cau"]
+        vehicles, purchases = [], []
+        if kind != "mua_them_cho":
+            response = self.socket_client.call(Actions.VEHICLE_MANAGER_LIST_REQUESTS, filters)
+            if not response.get("ok"):
+                self._show_load_error(response)
                 return
-            if dlg.selected_slot_code():
-                payload["ma_vi_tri_co_dinh"] = dlg.selected_slot_code()
-            if dlg.selected_zone_code():
-                payload["ma_khu_vuc_phan_cong"] = dlg.selected_zone_code()
+            vehicles = (response.get("data") or {}).get("items") or []
+        if kind in ("all", "mua_them_cho") and filters["ma_loai_xe"] != "XE_MAY":
+            response = self.socket_client.call(Actions.SLOT_REQUEST_MANAGER_LIST, {
+                "trang_thai_duyet": filters["trang_thai_duyet"], "keyword": filters["keyword"],
+            })
+            if not response.get("ok"):
+                self._show_load_error(response)
+                return
+            purchases = (response.get("data") or {}).get("requests") or []
+        self.view.set_requests(vehicles, purchases)
+
+    def _show_load_error(self, response: Dict[str, Any]) -> None:
+        ToastNotification.show_toast(
+            self.view.window(), str(response.get("error") or "Không thể tải danh sách yêu cầu."), variant="danger"
+        )
+
+    def load_registration_image(self, vehicle_id, path) -> str:
+        client = SlotPickerController(self.socket_client)
+        if not path or not client.connected():
+            return ""
+        response = client.registration_image(vehicle_id, path)
+        return (response.get("data") or {}).get("image_base64") or ""
+
+    def approve_request(self, request: Dict[str, Any], dialog: QDialog) -> None:
+        if not self._can_decide(request):
+            return
+
+        purchase = request.get("ma_yeu_cau_cho") is not None
+        if purchase:
+            action = Actions.SLOT_REQUEST_APPROVE
+            payload = {"ma_yeu_cau_cho": request["ma_yeu_cau_cho"]}
         else:
-            confirm = QMessageBox.question(
-                view,
-                "Xác nhận duyệt yêu cầu",
-                f"Phê duyệt yêu cầu {_REQ_TYPE_LABELS.get(str(req.get('loai_yeu_cau')), '')} "
-                f"cho xe {req.get('bien_so_xe')}?",
+            action = Actions.VEHICLE_APPROVE_REQUEST
+            payload = {"ma_yeu_cau_xe": request["ma_yeu_cau_xe"]}
+
+        requires_space = purchase or request.get("loai_yeu_cau") in (
+            VehicleRequestTypes.DANG_KY_MOI.value, VehicleRequestTypes.HOAT_DONG_LAI.value,
+        )
+        if requires_space:
+            picker = SlotPickerDialog(
+                title="Cấp ô đỗ ô tô" if purchase else "Phân bổ chỗ đỗ",
+                ma_loai_xe="O_TO" if purchase else str(request.get("ma_loai_xe") or "O_TO"),
+                ma_can_ho=str(request.get("ma_can_ho") or ""),
+                summary_info=request,
+                socket_client=self.socket_client,
+                ma_phuong_tien=request.get("ma_phuong_tien"),
+                show_cavet_panel=not purchase,
+                parent=dialog,
             )
-            if confirm != QMessageBox.StandardButton.Yes:
+            if picker.exec() != QDialog.DialogCode.Accepted:
+                return
+            slot, zone = picker.selected_slot_code(), picker.selected_zone_code()
+            if purchase:
+                if not slot:
+                    return
+                payload["ma_vi_tri"] = slot
+            else:
+                if slot:
+                    payload["ma_vi_tri_co_dinh"] = slot
+                if zone:
+                    payload["ma_khu_vuc_phan_cong"] = zone
+            if not slot and not zone:
                 return
 
-        resp = self.socket_client.call(Actions.VEHICLE_APPROVE_REQUEST, payload)
-        if not resp.get("ok"):
-            ToastNotification.show_toast(view.window(), str(resp.get("error") or "Duyệt thất bại."), variant="danger")
-            return
-        ToastNotification.show_toast(view.window(), "Đã duyệt yêu cầu phương tiện thành công.", variant="success")
-        view.refresh_data()
+        self._save_decision(action, payload, dialog, "Đã duyệt yêu cầu.")
 
-    def _reject_vehicle_req(self) -> None:
-        view = self.view
-        req = view._selected_vehicle_req
-        if not req or self.socket_client is None:
+    def reject_request(self, request: Dict[str, Any], reason: str, dialog: QDialog) -> None:
+        reason = reason.strip()
+        if not reason or not self._can_decide(request):
             return
-        reason, ok = QInputDialog.getText(
-            view,
-            "Từ chối yêu cầu (1.4.3)",
-            f"Nhập lý do từ chối yêu cầu cho xe {req.get('bien_so_xe')}:",
-        )
-        if not ok:
-            return
-        if not reason.strip():
-            ToastNotification.show_toast(view.window(), "Vui lòng nhập lý do từ chối.", variant="warning")
-            return
-        resp = self.socket_client.call(
-            Actions.VEHICLE_REJECT_REQUEST,
-            {"ma_yeu_cau_xe": req["ma_yeu_cau_xe"], "ly_do_phan_hoi": reason.strip()},
-        )
-        if not resp.get("ok"):
-            ToastNotification.show_toast(view.window(), str(resp.get("error") or "Từ chối thất bại."), variant="danger")
-            return
-        ToastNotification.show_toast(view.window(), "Đã từ chối yêu cầu phương tiện.", variant="info")
-        self.refresh_vehicle_requests()
+        if request.get("ma_yeu_cau_cho") is not None:
+            action = Actions.SLOT_REQUEST_REJECT
+            payload = {"ma_yeu_cau_cho": request["ma_yeu_cau_cho"], "ly_do_tu_choi": reason}
+        else:
+            action = Actions.VEHICLE_REJECT_REQUEST
+            payload = {"ma_yeu_cau_xe": request["ma_yeu_cau_xe"], "ly_do_phan_hoi": reason}
+        self._save_decision(action, payload, dialog, "Đã từ chối yêu cầu.")
 
-    def _approve_extra_slot_req(self) -> None:
-        view = self.view
-        if self.socket_client is None:
-            return
-        row = view.tbl_extra_reqs.currentRow()
-        if row < 0 or row >= len(view._extra_reqs):
-            return
-        req = view._extra_reqs[row]
-        if req.get("trang_thai_duyet") != RequestStatus.CHO_DUYET.value:
-            ToastNotification.show_toast(view.window(), "Yêu cầu này đã được xử lý trước đó.", variant="warning")
-            return
+    def _can_decide(self, request: Dict[str, Any]) -> bool:
+        return (not self.view.read_only and request.get("trang_thai_duyet") == RequestStatus.CHO_DUYET.value
+                and self.socket_client is not None)
 
-        dlg = SlotPickerDialog(
-            title="Duyệt Mua thêm Chỗ đỗ Ô tô (1.4.16)",
-            ma_loai_xe="O_TO",
-            ma_can_ho=str(req.get("ma_can_ho") or ""),
-            summary_info=req,
-            socket_client=self.socket_client,
-            show_cavet_panel=False,
-            parent=view,
-        )
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+    def _save_decision(self, action, payload, dialog: QDialog, success: str) -> None:
+        response = self.socket_client.call(action, payload)
+        if not response.get("ok"):
+            ToastNotification.show_toast(
+                dialog, str(response.get("error") or "Không thể xử lý yêu cầu."), variant="danger", from_top=True,
+            )
             return
-        slot_code = dlg.selected_slot_code()
-        if not slot_code:
-            return
-
-        resp = self.socket_client.call(
-            Actions.SLOT_REQUEST_APPROVE,
-            {"ma_yeu_cau_cho": req["ma_yeu_cau_cho"], "ma_vi_tri": slot_code},
-        )
-        if not resp.get("ok"):
-            ToastNotification.show_toast(view.window(), str(resp.get("error") or "Duyệt thất bại."), variant="danger")
-            return
-        ToastNotification.show_toast(view.window(), f"Đã cấp ô {slot_code} cho căn hộ {req.get('ma_can_ho')}.", variant="success")
-        self.refresh_extra_slots()
-
-    def _reject_extra_slot_req(self) -> None:
-        view = self.view
-        if self.socket_client is None:
-            return
-        row = view.tbl_extra_reqs.currentRow()
-        if row < 0 or row >= len(view._extra_reqs):
-            return
-        req = view._extra_reqs[row]
-        if req.get("trang_thai_duyet") != RequestStatus.CHO_DUYET.value:
-            ToastNotification.show_toast(view.window(), "Yêu cầu này đã được xử lý trước đó.", variant="warning")
-            return
-        reason, ok = QInputDialog.getText(
-            view,
-            "Từ chối mua thêm chỗ (1.4.17)",
-            f"Nhập lý do từ chối yêu cầu của căn hộ {req.get('ma_can_ho')}:",
-        )
-        if not ok:
-            return
-        if not reason.strip():
-            ToastNotification.show_toast(view.window(), "Vui lòng nhập lý do từ chối.", variant="warning")
-            return
-        resp = self.socket_client.call(
-            Actions.SLOT_REQUEST_REJECT,
-            {"ma_yeu_cau_cho": req["ma_yeu_cau_cho"], "ly_do_tu_choi": reason.strip()},
-        )
-        if not resp.get("ok"):
-            ToastNotification.show_toast(view.window(), str(resp.get("error") or "Từ chối thất bại."), variant="danger")
-            return
-        ToastNotification.show_toast(view.window(), "Đã từ chối yêu cầu mua thêm chỗ.", variant="info")
-        self.refresh_extra_slots()
-
-    def _revoke_allocation(self) -> None:
-        view = self.view
-        if self.socket_client is None:
-            return
-        row = view.tbl_allocations.currentRow()
-        if row < 0 or row >= len(view._allocations):
-            return
-        alloc = view._allocations[row]
-        reason, ok = QInputDialog.getText(
-            view,
-            "Thu hồi chỗ đỗ (1.4.19)",
-            f"Nhập lý do thu hồi ô {alloc.get('ma_vi_tri')} của căn hộ {alloc.get('ma_can_ho')}:",
-        )
-        if not ok:
-            return
-        if not reason.strip():
-            ToastNotification.show_toast(view.window(), "Vui lòng nhập lý do thu hồi.", variant="warning")
-            return
-        resp = self.socket_client.call(
-            Actions.ALLOCATION_REVOKE,
-            {"ma_phan_bo": alloc["ma_phan_bo"], "ly_do_thu_hoi": reason.strip()},
-        )
-        if not resp.get("ok"):
-            ToastNotification.show_toast(view.window(), str(resp.get("error") or "Thu hồi thất bại."), variant="danger")
-            return
-        ToastNotification.show_toast(view.window(), f"Đã thu hồi ô {alloc.get('ma_vi_tri')}.", variant="success")
-        self.refresh_extra_slots()
+        dialog.accept()
+        self.view.refresh_data()
+        ToastNotification.show_toast(self.view.window(), success, variant="success", from_top=True)

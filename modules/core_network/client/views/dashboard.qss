@@ -1,0 +1,167 @@
+QWidget#OverviewSurface, QWidget#OverviewSurface QWidget, QToolTip {
+    font-family: "Times New Roman";
+    font-size: 14px;
+    color: #24392F;
+}
+
+QScrollArea#OverviewScroll, QWidget#OverviewContent {
+    background-color: transparent;
+    border: none;
+}
+
+QWidget#OverviewSurface QFrame#SectionCard,
+QWidget#OverviewSurface QFrame#OverviewMetric {
+    background-color: rgba(252, 251, 248, 230);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QWidget#OverviewSurface QFrame#OverviewMetric[accent="gold"] {
+    border-top-color: #D9B061;
+}
+
+QWidget#OverviewSurface QLabel#OverviewMetricIcon {
+    background-color: #D8E4DF;
+    border-radius: 8px;
+}
+
+QWidget#OverviewSurface QFrame#OverviewMetric[accent="gold"] QLabel#OverviewMetricIcon {
+    background-color: #F3E7CB;
+}
+
+QWidget#OverviewSurface QFrame#OverviewMetric[accent="warning"] QLabel#OverviewMetricIcon {
+    background-color: #F4D8D4;
+}
+
+QWidget#OverviewSurface QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+QWidget#OverviewSurface QLabel.CardSubtitle {
+    color: #465E52;
+    font-size: 13px;
+}
+
+QWidget#OverviewSurface QLabel#OverviewMetricTitle {
+    color: #354C40;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QWidget#OverviewSurface QLabel#OverviewMetricValue {
+    color: #1F6F54;
+    font-size: 27px;
+    font-weight: 700;
+}
+
+QWidget#OverviewSurface QLabel#OverviewMetricValue[compact="true"] {
+    font-size: 18px;
+}
+
+QWidget#OverviewSurface QLabel#OverviewMetricDetail {
+    color: #465E52;
+    font-size: 14px;
+}
+
+QTabBar#OverviewPeriod {
+    background-color: #E8EDE8;
+    border-radius: 9px;
+}
+
+QTabBar#OverviewPeriod::tab {
+    background-color: transparent;
+    color: #354C40;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    margin: 3px 2px;
+    padding: 6px 10px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QTabBar#OverviewPeriod::tab:hover {
+    background-color: #F5F4F0;
+}
+
+QTabBar#OverviewPeriod::tab:selected {
+    background-color: #D8E4DF;
+    border-bottom-color: #D9B061;
+    color: #1F6F54;
+}
+
+QTabBar#OverviewPeriod::tab:focus {
+    border-color: #A8BFB2;
+}
+
+QWidget#OverviewSurface QLabel#OverviewRevenueCaption {
+    color: #465E52;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QWidget#OverviewSurface QLabel#OverviewRevenueTotal {
+    color: #1F6F54;
+    font-size: 28px;
+    font-weight: 700;
+}
+
+QWidget#OverviewSurface QLabel#OverviewRevenuePart {
+    color: #1F6F54;
+    font-size: 17px;
+    font-weight: 700;
+}
+
+QWidget#OverviewSurface QLabel#OverviewRevenuePart[visitor="true"] {
+    color: #815516;
+}
+
+QWidget#OverviewSurface QLabel#OverviewMovement {
+    color: #465E52;
+    background-color: #F0F3EF;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QWidget#OverviewSurface QLabel#OverviewMovement[direction="up"] {
+    color: #1F6F54;
+    background-color: #D8E4DF;
+}
+
+QWidget#OverviewSurface QLabel#OverviewMovement[direction="down"] {
+    color: #842F2B;
+    background-color: #F4D8D4;
+}
+
+QWidget#OverviewSurface QTableWidget {
+    background-color: #FCFBF8;
+    alternate-background-color: #F0F3EF;
+    border: 1px solid #BECFC6;
+}
+
+QWidget#OverviewSurface QHeaderView::section {
+    background-color: #D8E4DF;
+    color: #354C40;
+    border-bottom: 1px solid #BECFC6;
+    font-size: 12px;
+    padding: 8px;
+}
+
+QWidget#OverviewSurface QScrollBar::handle {
+    background-color: #AEC4B8;
+    border-radius: 4px;
+}
+
+QWidget#OverviewSurface QScrollBar::handle:hover {
+    background-color: #7F9E8E;
+}
+
+QToolTip {
+    background-color: #F5F4F0;
+    border: 1px solid #BECFC6;
+    padding: 5px;
+}

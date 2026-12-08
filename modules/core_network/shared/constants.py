@@ -4,6 +4,7 @@
 """
 
 from enum import Enum
+from typing import Mapping
 
 
 class StrEnum(str, Enum):
@@ -46,6 +47,17 @@ class ZoneStatus(StrEnum):
     NGUNG_SU_DUNG = "ngung_su_dung"
 
 
+ZONE_STATUS_REASON_MAX_LENGTH = 255
+_REPLACED_CAR_ZONE_CODES = frozenset({"HAM_B1", "KHU_C"})
+
+
+def is_replaced_car_zone(zone: Mapping[str, object]) -> bool:
+    """Nhận diện khu ô tô cũ đã được thay thế trong sơ đồ đang dùng."""
+    return (zone.get("ma_khu_vuc") in _REPLACED_CAR_ZONE_CODES
+            and zone.get("ma_loai_xe") == VehicleTypes.O_TO.value
+            and zone.get("trang_thai_khu_vuc") == ZoneStatus.NGUNG_SU_DUNG.value)
+
+
 class SlotGroups(StrEnum):
     VI_TRI_THUONG = "vi_tri_thuong"
     VI_TRI_DAU_BAI = "vi_tri_dau_bai"
@@ -68,6 +80,7 @@ class VehicleRequestTypes(StrEnum):
     DANG_KY_MOI = "dang_ky_moi"
     CHINH_SUA_THONG_TIN = "chinh_sua_thong_tin"
     NGUNG_DANG_KY = "ngung_dang_ky"
+    HOAT_DONG_LAI = "hoat_dong_lai"
 
 
 class RequestStatus(StrEnum):
@@ -92,6 +105,13 @@ class PricingGroups(StrEnum):
     CHO_OTO_MUA_THEM = "cho_oto_mua_them"
     XE_MAY_CU_DAN = "xe_may_cu_dan"
     KHACH_VANG_LAI = "khach_vang_lai"
+
+
+MONTHLY_RATE_VEHICLES = {
+    PricingGroups.CHO_OTO_MAC_DINH.value: VehicleTypes.O_TO.value,
+    PricingGroups.CHO_OTO_MUA_THEM.value: VehicleTypes.O_TO.value,
+    PricingGroups.XE_MAY_CU_DAN.value: VehicleTypes.XE_MAY.value,
+}
 
 
 class PricingUnits(StrEnum):

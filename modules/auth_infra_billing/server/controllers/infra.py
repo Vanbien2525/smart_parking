@@ -2,6 +2,7 @@ from typing import Any, Dict
 from modules.core_network.server.services.file_logger import FileLogger
 from modules.core_network.server.network.router import Router
 from modules.core_network.server.models.session_manager import ClientSession
+from modules.core_network.server.models.state_store import StateStore
 from modules.core_network.shared.constants import Roles, SlotGroups
 from modules.core_network.shared.protocol import Actions
 from modules.auth_infra_billing.server.models.infra import InfraPricingModel
@@ -37,14 +38,15 @@ class InfraPricingController:
         self, session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
         ma_khu_vuc = str(payload.get("ma_khu_vuc") or "").strip().upper()
-        ly_do_ngung = str(payload.get("ly_do_ngung") or payload.get("ly_do") or "").strip()
+        ly_do_ngung = payload.get("ly_do_ngung") or payload.get("ly_do")
         return self.model.deactivate_zone(session, ma_khu_vuc, ly_do_ngung)
 
     def activate_zone(
         self, session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
         ma_khu_vuc = str(payload.get("ma_khu_vuc") or "").strip().upper()
-        return self.model.activate_zone(session, ma_khu_vuc)
+        reason = payload.get("ly_do_hoat_dong_lai") or payload.get("ly_do")
+        return self.model.activate_zone(session, ma_khu_vuc, reason)
 
     def create_slot(
         self, session: ClientSession, payload: Dict[str, Any]
@@ -62,7 +64,8 @@ class InfraPricingController:
         keyword = str(payload.get("ma_vi_tri") or payload.get("keyword") or "").strip()
         nhom_vi_tri = str(payload.get("nhom_vi_tri") or "").strip()
         trang_thai = str(payload.get("trang_thai_vi_tri") or payload.get("trang_thai") or "").strip()
-        return self.model.list_slots(ma_khu_vuc, keyword, nhom_vi_tri, trang_thai)
+        include_vehicle = _session.vai_tro == Roles.QUAN_LY.value and payload.get("include_vehicle") is True
+        return self.model.list_slots(ma_khu_vuc, keyword, nhom_vi_tri, trang_thai, include_vehicle=include_vehicle)
 
     def update_slot(
         self, session: ClientSession, payload: Dict[str, Any]
@@ -74,14 +77,15 @@ class InfraPricingController:
         self, session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
         ma_vi_tri = str(payload.get("ma_vi_tri") or "").strip().upper()
-        ly_do_ngung = str(payload.get("ly_do_ngung") or payload.get("ly_do") or "").strip()
+        ly_do_ngung = payload.get("ly_do_ngung") or payload.get("ly_do")
         return self.model.deactivate_slot(session, ma_vi_tri, ly_do_ngung)
 
     def activate_slot(
         self, session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
         ma_vi_tri = str(payload.get("ma_vi_tri") or "").strip().upper()
-        return self.model.activate_slot(session, ma_vi_tri)
+        reason = payload.get("ly_do_hoat_dong_lai") or payload.get("ly_do")
+        return self.model.activate_slot(session, ma_vi_tri, reason)
 
     def create_pricing(
         self, session: ClientSession, payload: Dict[str, Any]
@@ -117,9 +121,11 @@ def register_infra_pricing_routes(
     router: Router,
     file_logger: FileLogger,
     db_provider: Any = None,
+    *,
+    state_store: StateStore | None = None,
 ) -> InfraPricingModel:
     """Đăng ký các route Khu vực, Vị trí đỗ & Bảng giá lên Router."""
-    model = InfraPricingModel(file_logger=file_logger, db_provider=db_provider)
+    model = InfraPricingModel(file_logger=file_logger, db_provider=db_provider, state_store=state_store)
 
     controller = InfraPricingController(model)
     router.register(

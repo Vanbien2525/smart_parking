@@ -1,5 +1,6 @@
 from typing import Any, Dict
 from modules.core_network.server.services.file_logger import FileLogger
+from modules.core_network.server.services.access_matrix import build_access_matrix
 from modules.core_network.server.network.router import Router
 from modules.core_network.server.models.session_manager import ClientSession, SessionManager
 from modules.core_network.server.models.state_store import StateStore
@@ -32,7 +33,7 @@ class AdminDashboardController:
     ) -> Dict[str, Any]:
         vai_tro = payload.get("vai_tro")
         ten_dang_nhap = payload.get("ten_dang_nhap")
-        authenticated_only = bool(payload.get("authenticated_only", False))
+        authenticated_only = bool(payload.get("authenticated_only", True))
         return self.model.admin_list_sessions(vai_tro, ten_dang_nhap, authenticated_only)
 
     def admin_get_session(
@@ -51,6 +52,9 @@ class AdminDashboardController:
         self, _session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
         return self.model.dashboard_summary(raw_ky_thu_thang_nam=payload.get("ky_thu_thang_nam"))
+
+    def system_overview(self, _session: ClientSession, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.model.system_overview()
 
     def admin_list_accounts(
         self, _session: ClientSession, payload: Dict[str, Any]
@@ -87,6 +91,13 @@ def register_admin_routes(
         require_auth=True,
     )
     router.register(
+        Actions.ADMIN_SYSTEM_OVERVIEW,
+        controller.system_overview,
+        allowed_roles=[Roles.ADMIN.value],
+        is_mutation=False,
+        require_auth=True,
+    )
+    router.register(
         Actions.ADMIN_LIST_ACCOUNTS,
         controller.admin_list_accounts,
         allowed_roles=[Roles.ADMIN.value],
@@ -103,6 +114,13 @@ def register_admin_routes(
     router.register(
         Actions.ADMIN_ACCOUNT_HISTORY,
         controller.admin_account_history,
+        allowed_roles=[Roles.ADMIN.value],
+        is_mutation=False,
+        require_auth=True,
+    )
+    router.register(
+        Actions.ADMIN_ACCESS_MATRIX,
+        lambda _session, _payload: build_access_matrix(router),
         allowed_roles=[Roles.ADMIN.value],
         is_mutation=False,
         require_auth=True,

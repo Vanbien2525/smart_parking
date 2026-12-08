@@ -1,0 +1,134 @@
+QDialog {
+    background-color: #F5F4F0;
+}
+
+QFrame#StatCard {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1,
+        stop: 0 rgba(252, 251, 248, 222), stop: 1 rgba(216, 228, 223, 222));
+    border: 1px solid #BECFC6;
+    border-left: 3px solid #D9B061;
+    border-radius: 12px;
+}
+
+QLabel#ResidentVehicleCount {
+    color: #1F6F54;
+    font-family: "Times New Roman";
+    font-size: 28px;
+}
+
+QComboBox {
+    background-color: #FCFBF8;
+    color: #354C40;
+    border-color: #BDCEC4;
+}
+
+QComboBox:focus {
+    border: 1.5px solid #1F6F54;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #FCFBF8;
+    color: #24392F;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QPushButton[variant="default"] {
+    background-color: #FCFBF8;
+    color: #354C40;
+    border: 1px solid #BDCEC4;
+}
+
+QPushButton[variant="default"]:hover {
+    background-color: #D8E4DF;
+    border-color: #1F6F54;
+}
+
+QPushButton[variant="default"]:disabled {
+    background-color: #EBEEEA;
+    color: #63786B;
+    border-color: #D4DED7;
+}
+
+QPushButton[variant="warning"] {
+    background-color: #D9B061;
+    color: #342915;
+    border: 1px solid #B7924C;
+}
+
+QPushButton[variant="warning"]:hover {
+    background-color: #E4BF7C;
+}
+
+QPushButton[variant="warning"]:pressed {
+    background-color: #C79C4C;
+}
+
+QPushButton[variant="warning"]:focus {
+    border-color: #72572B;
+}
+
+QPushButton[variant="warning"]:disabled {
+    background-color: #F1E8D6;
+    color: #786A51;
+    border-color: #DFD2B6;
+}
+
+QWidget#ResidentVehicles > QTabWidget::pane {
+    background-color: rgba(252, 251, 248, 222);
+    border-color: #BECFC6;
+}
+
+QWidget#ResidentVehicles > QTabWidget QTableWidget {
+    background-color: transparent;
+}
+
+QTabBar::tab {
+    background-color: #F5F4F0;
+    color: #465E52;
+    border-color: #BECFC6;
+}
+
+QTabBar::tab:hover {
+    background-color: #E8EFEB;
+}
+
+QTabBar::tab:selected {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+    border-bottom: 2px solid #D9B061;
+}
+
+QFrame#VehiclePhotoPanel {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    border-radius: 12px;
+}
+
+QFrame#VehiclePhotoDivider {
+    background-color: #D8E4DF;
+    border: none;
+}
+
+QLabel#VehiclePhotoCaption {
+    color: #354C40;
+    font-weight: 600;
+}
+
+QToolButton#VehiclePhotoTile {
+    background-color: #F5F4F0;
+    border: 1px dashed #93AA9C;
+    border-radius: 10px;
+    padding: 0;
+    color: #1F6F54;
+    font-weight: 600;
+}
+
+QToolButton#VehiclePhotoTile:hover, QToolButton#VehiclePhotoTile:focus {
+    background-color: #D8E4DF;
+    border-color: #1F6F54;
+}
+
+QToolButton#VehiclePhotoTile[hasPhoto="true"] {
+    border-style: solid;
+}

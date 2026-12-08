@@ -1,0 +1,121 @@
+QFrame#ResidentIdentity {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1,
+        stop: 0 rgba(245, 244, 240, 222), stop: 1 rgba(216, 228, 223, 222));
+    border: 1px solid #BECFC6;
+    border-left: 3px solid #D9B061;
+    border-radius: 14px;
+}
+
+QPushButton#ResidentAvatar, QLabel#ResidentAvatar {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+        stop: 0 #FCFBF8, stop: 0.52 #E8EFEB, stop: 1 #D8E4DF);
+    border: 1px solid #D9B061;
+    border-radius: 35px;
+    min-width: 68px;
+    max-width: 68px;
+    min-height: 68px;
+    max-height: 68px;
+    padding: 0;
+}
+
+QPushButton#ResidentAvatar:hover, QPushButton#ResidentAvatar:focus {
+    border-color: #1F6F54;
+    background-color: #D8E4DF;
+}
+
+QLabel#ResidentProfileName {
+    color: #1F6F54;
+    font-family: "Times New Roman";
+    font-size: 27px;
+}
+
+QFrame#ResidentApartment {
+    background-color: #F5F4F0;
+    border: 1px solid #D9B061;
+    border-radius: 9px;
+    min-width: 64px;
+}
+
+QLabel#ResidentUnitLabel {
+    color: #465E52;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#ResidentUnitValue {
+    color: #1F6F54;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+QFrame#SectionCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+QLabel#ResidentFieldLabel {
+    color: #354C40;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QWidget#StaffProfile QLabel, QWidget#StaffProfile QLineEdit, QWidget#StaffProfile QPushButton,
+QWidget#ManagerProfile QLabel, QWidget#ManagerProfile QLineEdit, QWidget#ManagerProfile QPushButton,
+QWidget#ManagerProfile QToolTip, QWidget#AdminProfile QLabel, QWidget#AdminProfile QLineEdit,
+QWidget#AdminProfile QPushButton {
+    font-family: "Times New Roman";
+}
+
+QWidget#StaffProfile QLabel#ResidentProfileName, QWidget#ManagerProfile QLabel#ResidentProfileName,
+QWidget#AdminProfile QLabel#ResidentProfileName {
+    font-size: 29px;
+    font-weight: 700;
+}
+
+QLabel#ProfileUsername {
+    color: #465E52;
+    font-size: 14px;
+}
+
+QWidget#StaffProfile QLabel#ResidentFieldLabel, QWidget#ManagerProfile QLabel#ResidentFieldLabel,
+QWidget#AdminProfile QLabel#ResidentFieldLabel {
+    font-size: 14px;
+}
+
+QWidget#StaffProfile QLabel.CardTitle, QWidget#ManagerProfile QLabel.CardTitle, QWidget#AdminProfile QLabel.CardTitle {
+    font-size: 17px;
+}
+
+QWidget#StaffProfile QLineEdit, QWidget#StaffProfile QPushButton,
+QWidget#ManagerProfile QLineEdit, QWidget#ManagerProfile QPushButton, QWidget#AdminProfile QLineEdit, QWidget#AdminProfile QPushButton {
+    font-size: 15px;
+}
+
+QWidget#ManagerProfile QFrame#SectionCard {
+    background-color: rgba(252, 251, 248, 230);
+}
+
+QWidget#ManagerProfile QLabel#ResidentUnitLabel {
+    font-size: 13px;
+}
+
+QWidget#ManagerProfile QLineEdit {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    padding: 6px 10px;
+    min-height: 22px;
+    color: #24392F;
+}
+
+QWidget#ManagerProfile QLineEdit:focus {
+    border-color: #1F6F54;
+}

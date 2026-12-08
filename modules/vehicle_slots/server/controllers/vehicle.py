@@ -3,6 +3,7 @@ from typing import Any, Dict, Optional
 from modules.core_network.server.services.file_logger import FileLogger
 from modules.core_network.server.network.router import Router
 from modules.core_network.server.models.session_manager import ClientSession
+from modules.core_network.server.models.state_store import StateStore
 from modules.core_network.shared.constants import Roles, VehicleRequestTypes, VehicleTypes
 from modules.core_network.shared.protocol import Actions
 from modules.vehicle_slots.server.models.vehicle import VehicleModel
@@ -29,6 +30,15 @@ class VehicleController:
         keyword = str(payload.get("keyword") or payload.get("search_query") or "").strip()
         return self.model.manager_list_requests(trang_thai, loai_yeu_cau, ma_loai_xe, keyword)
 
+    def cancel_vehicle_request(self, session: ClientSession, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.model.cancel_request(session, payload.get("ma_yeu_cau_xe"))
+
+    def cancel_slot_request(self, session: ClientSession, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.model.cancel_request(session, payload.get("ma_yeu_cau_cho"), extra_slot=True)
+
+    def delete_vehicle(self, session: ClientSession, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.model.delete_inactive_vehicle(session, payload.get("ma_phuong_tien"))
+
     def get_assignable(
         self, _session: ClientSession, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -45,7 +55,8 @@ class VehicleController:
         ly_do_mua_them = str(
             payload.get("ly_do_mua_them") or payload.get("ly_do_yeu_cau") or ""
         ).strip()
-        return self.model.resident_submit_extra_slot(session, nhu_cau_vi_tri, ly_do_mua_them)
+        slot = str(payload.get("ma_vi_tri") or "").strip().upper()
+        return self.model.resident_submit_extra_slot(session, nhu_cau_vi_tri, ly_do_mua_them, slot=slot)
 
     def manager_list_extra_slots(
         self, _session: ClientSession, payload: Dict[str, Any]
@@ -64,6 +75,10 @@ class VehicleController:
     def resident_list(
         self, session: ClientSession, _payload: Dict[str, Any]
     ) -> Dict[str, Any]:
+        if _payload.get("slot_options"):
+            return self.model.resident_slot_options(
+                session, bool(_payload.get("moving")), bool(_payload.get("buying"))
+            )
         return self.model.resident_list(session)
 
     def get_cavet(
@@ -132,14 +147,23 @@ def register_vehicle_routes(
     file_logger: FileLogger,
     db_provider: Any = None,
     cavet_dir: Optional[Path] = None,
+    *,
+    state_store: StateStore | None = None,
 ) -> VehicleModel:
     """Đăng ký các route quản lý phương tiện và phân bổ chỗ đỗ của Long."""
     model = VehicleModel(
         file_logger=file_logger,
         db_provider=db_provider,
         cavet_dir=cavet_dir,
+        state_store=state_store,
     )
     controller = VehicleController(model)
+    for action, handler in (
+        (Actions.VEHICLE_CANCEL_REQUEST, controller.cancel_vehicle_request),
+        (Actions.VEHICLE_DELETE, controller.delete_vehicle),
+        (Actions.SLOT_REQUEST_CANCEL, controller.cancel_slot_request),
+    ):
+        router.register(action, handler, allowed_roles=[Roles.CU_DAN.value], is_mutation=True)
     router.register(
         Actions.VEHICLE_RESIDENT_LIST,
         controller.resident_list,

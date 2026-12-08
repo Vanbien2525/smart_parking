@@ -167,6 +167,15 @@ BADGE_VARIANTS: Dict[str, Dict[str, str]] = {
     "primary": {"bg": Colors.ROYAL_BLUE_SOFT, "border": "#BFDBFE", "text": "#1D4ED8"},
 }
 
+PARKING_BADGE_STYLES = {
+    "neutral": {"bg": "#F0F3EF", "border": "#D0DCD4", "text": "#465E52"},
+    "trong": {"bg": "#D8E4DF", "border": "#A8BFB2", "text": "#1F6F54"},
+    "hoat_dong": {"bg": "#D8E4DF", "border": "#A8BFB2", "text": "#1F6F54"},
+    "da_phan_cho": {"bg": "#E5ECF5", "border": "#C3D1E3", "text": "#335587"},
+    "dang_co_xe": {"bg": "#F3E7CB", "border": "#D9B061", "text": "#694515"},
+    "ngung_su_dung": {"bg": "#F4D8D4", "border": "#DDA49C", "text": "#842F2B"},
+}
+
 
 # ==============================================================================
 # 5. TYPOGRAPHY & KÍCH THƯỚC LAYOUT
