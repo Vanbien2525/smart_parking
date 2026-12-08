@@ -34,8 +34,6 @@ class ServerConfig:
     server_host: str = os.getenv("SERVER_HOST", "0.0.0.0")
     server_port: int = _int_env("SERVER_PORT", 5555)
     client_connect_host: str = os.getenv("CLIENT_CONNECT_HOST", "127.0.0.1")
-    heartbeat_timeout_seconds: int = _int_env("HEARTBEAT_TIMEOUT_SECONDS", 45)
-    heartbeat_reap_interval_seconds: int = _int_env("HEARTBEAT_REAP_INTERVAL_SECONDS", 10)
 
     # PostgreSQL
     db_host: str = os.getenv("DB_HOST", "localhost")
