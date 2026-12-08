@@ -1,22 +1,20 @@
 """Màn hình 2.2 Kiểm soát Cổng Vào Ticketless bằng Live Webcam & AI Nhận diện biển số (Thành viên 5: Ny)."""
 
+import base64
 import os
-from modules.gate_ai_ocr.client.controllers.gate_in import GateInController
 from typing import Any, Dict, List, Optional
 
-import cv2
 import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
-    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -24,21 +22,27 @@ from PySide6.QtWidgets import (
 
 from modules.gate_ai_ocr.client.ai.camera_worker import CameraWorker
 from modules.gate_ai_ocr.client.ai.plate_recognizer import PlateRecognitionWorker, PlateRecognizer
+from modules.gate_ai_ocr.client.views.gate_preview import PLATE_PREVIEW_SIZE, show_camera_frame, show_plate_crop
+from modules.gate_ai_ocr.client.views.gate_theme import GatePage, set_gate_result_style
+from modules.gate_ai_ocr.client.controllers.gate_in import GateInController
 from modules.core_network.client.network.socket_client import SocketClient
 from modules.monitoring_notify_stats.client.theme.components import (
-    SectionCard,
     StatusBadge,
     ToastNotification,
     set_button_variant,
 )
-from modules.monitoring_notify_stats.client.theme.tokens import Colors, Fonts
+from modules.monitoring_notify_stats.client.theme.resident_media import camera_icon, vehicle_icon
+from modules.monitoring_notify_stats.client.theme.role_shell import emerald_card
 from modules.core_network.shared.constants import VehicleTypes
+from modules.core_network.shared.validators import normalize_plate
 
 
-class GateInView(QWidget):
+class GateInView(GatePage):
     """Màn hình 2.2.1–2.2.3.2 (Workflow 03): Kiểm soát Cổng Vào Ticketless."""
 
     gate_entry_completed = Signal(dict)
+    _CAPTURE_TEXT = "Nhận diện biển số"
+    _CAMERA_HINT = "Bấm «Bật Camera» để xem hình ảnh."
 
     def __init__(
         self,
@@ -65,127 +69,70 @@ class GateInView(QWidget):
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(14)
 
-        # Header
-        header = QHBoxLayout()
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        lbl_title = QLabel("Kiểm soát Cổng Vào Ticketless — Camera AI (2.2)")
-        lbl_title.setStyleSheet(
-            f"font-family: {Fonts.HEADING_FAMILY}; font-size: 21px; font-weight: 700; color: {Colors.TEXT_PRIMARY};"
-        )
-        self.lbl_sub = QLabel("Định danh 100% bằng biển số xe · Tự động phân nhánh Cư dân / Khách vãng lai")
-        self.lbl_sub.setStyleSheet(f"font-size: 12.5px; color: {Colors.TEXT_MUTED};")
-        title_col.addWidget(lbl_title)
-        title_col.addWidget(self.lbl_sub)
-        header.addLayout(title_col, 1)
-
-        self.cbo_camera = QComboBox()
-        self.cbo_camera.addItem("Webcam 0 (Mặc định)", 0)
-        self.cbo_camera.addItem("Webcam 1 (Cổng phụ)", 1)
-        header.addWidget(self.cbo_camera)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        left_card = emerald_card("Camera & nhận diện biển số", camera_icon())
 
         self.btn_toggle_cam = QPushButton("Bật Camera")
         set_button_variant(self.btn_toggle_cam, "teal", "sm")
-        header.addWidget(self.btn_toggle_cam)
+        left_card.add_header_widget(self.btn_toggle_cam)
 
-        self.btn_load_sample = QPushButton("Nạp ảnh từ máy")
-        set_button_variant(self.btn_load_sample, "default", "sm")
-        header.addWidget(self.btn_load_sample)
-        root.addLayout(header)
-
-        # Split-Screen 2 cột: 55% trái — 45% phải
-        body = QHBoxLayout()
-        body.setSpacing(16)
-
-        # ---------------- CỘT TRÁI: LIVE WEBCAM & AI OCR (2.2.1) ----------------
-        left_card = SectionCard(
-            title="2.2.1 Luồng Live Webcam & AI Đọc Biển Số",
-            subtitle="Đưa biển số vào khung ngắm và nhấn Space hoặc bấm nút Chụp & Nhận Diện",
-        )
-
-        self.lbl_video = QLabel("Camera đang sẵn sàng — Bấm 'Bật Camera' hoặc 'Nạp ảnh từ máy'")
+        self.lbl_video = QLabel(self._CAMERA_HINT)
+        self.lbl_video.setObjectName("StaffCameraViewport")
         self.lbl_video.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_video.setMinimumSize(480, 310)
-        self.lbl_video.setStyleSheet(
-            f"background-color: {Colors.PRIMARY}; color: {Colors.SIDEBAR_TEXT}; "
-            "border-radius: 10px; font-size: 13px; font-weight: 600;"
-        )
+        self.lbl_video.setWordWrap(True)
+        self.lbl_video.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.lbl_video.setMinimumSize(380, 280)
         left_card.body_layout.addWidget(self.lbl_video, 1)
 
-        self.btn_capture_ocr = QPushButton("CHỤP & NHẬN DIỆN BIỂN SỐ (Space)")
+        self.btn_capture_ocr = QPushButton(self._CAPTURE_TEXT)
         set_button_variant(self.btn_capture_ocr, "primary", "lg")
         left_card.body_layout.addWidget(self.btn_capture_ocr)
 
-        # Kết quả AI OCR & chỉnh sửa nhanh
+        # Kết quả nhận diện biển số
         ocr_box = QFrame()
-        ocr_box.setStyleSheet(
-            f"QFrame {{ background-color: {Colors.BG_APP}; border: 1px solid {Colors.BORDER}; border-radius: 10px; }}"
-        )
+        ocr_box.setObjectName("GateRecognition")
         ocr_lay = QHBoxLayout(ocr_box)
         ocr_lay.setContentsMargins(12, 10, 12, 10)
         ocr_lay.setSpacing(12)
 
-        self.lbl_plate_crop = QLabel("Ảnh cắt\nbiển số")
+        self.lbl_plate_crop = QLabel("Ảnh biển số")
+        self.lbl_plate_crop.setObjectName("GatePhoto")
+        self.lbl_plate_crop.setAccessibleName("Ảnh biển số")
         self.lbl_plate_crop.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_plate_crop.setFixedSize(150, 78)
-        self.lbl_plate_crop.setStyleSheet(
-            f"background-color: #FFFFFF; color: {Colors.TEXT_MUTED}; "
-            f"border: 1px dashed {Colors.BORDER_INPUT}; border-radius: 8px; font-size: 11px;"
-        )
+        self.lbl_plate_crop.setFixedSize(PLATE_PREVIEW_SIZE)
         ocr_lay.addWidget(self.lbl_plate_crop)
 
-        plate_col = QVBoxLayout()
-        plate_col.setSpacing(6)
+        self.lbl_plate = QLabel("—")
+        self.lbl_plate.setObjectName("GatePlate")
+        self.lbl_plate.setAccessibleName("Biển số nhận diện")
+        self.lbl_plate.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_plate.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ocr_lay.addWidget(self.lbl_plate, 1)
 
-        badge_row = QHBoxLayout()
-        self.badge_engine = StatusBadge("Chưa nhận diện", "neutral")
-        self.lbl_elapsed = QLabel("")
-        self.lbl_elapsed.setStyleSheet(f"font-size: 11.5px; color: {Colors.TEXT_MUTED}; border: none;")
-        badge_row.addWidget(self.badge_engine)
-        badge_row.addStretch(1)
-        badge_row.addWidget(self.lbl_elapsed)
-        plate_col.addLayout(badge_row)
+        self.badge_confidence = StatusBadge("", "success")
+        self.badge_confidence.hide()
+        ocr_lay.addWidget(self.badge_confidence)
 
-        edit_row = QHBoxLayout()
-        self.txt_plate = QLineEdit()
-        self.txt_plate.setPlaceholderText("VD: 51H-888.99")
-        self.txt_plate.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_plate.setStyleSheet(
-            f"font-family: {Fonts.MONO_FAMILY}; font-size: 22px; font-weight: 800; "
-            f"letter-spacing: 1px; background-color: #FFFFFF; color: {Colors.TEXT_PRIMARY}; "
-            f"border: 2px solid {Colors.BORDER_INPUT}; border-radius: 8px; padding: 4px 10px;"
-        )
-        edit_row.addWidget(self.txt_plate, 1)
-
-        self.btn_recheck = QPushButton("Tra cứu lại")
-        set_button_variant(self.btn_recheck, "teal", "md")
-        edit_row.addWidget(self.btn_recheck)
-        plate_col.addLayout(edit_row)
-
-        ocr_lay.addLayout(plate_col, 1)
         left_card.body_layout.addWidget(ocr_box)
         body.addWidget(left_card, 55)
 
         # ---------------- CỘT PHẢI: PHÂN LOẠI & MỞ CỔNG (2.2.2 - 2.2.3.2) ----------------
-        right_card = SectionCard(
-            title="2.2.2 – 2.2.3 Phân Loại Tự Động & Điều Khiển Barie",
-            subtitle="Hệ thống tự động kiểm tra chống vào trùng (Anti-Passback) và gợi ý vị trí",
-        )
+        right_card = emerald_card("Phân loại & thông tin xe", vehicle_icon())
 
         self.banner_frame = QFrame()
-        self.banner_frame.setStyleSheet(
-            f"background-color: {Colors.BG_ELEVATED}; border: 1px solid {Colors.BORDER}; border-radius: 10px;"
-        )
+        self.banner_frame.setObjectName("GateResult")
         banner_lay = QVBoxLayout(self.banner_frame)
         banner_lay.setContentsMargins(14, 10, 14, 10)
         banner_lay.setSpacing(3)
         self.lbl_branch_title = QLabel("CHỜ NHẬN DIỆN BIỂN SỐ")
-        self.lbl_branch_title.setStyleSheet(
-            f"font-size: 14px; font-weight: 800; color: {Colors.TEXT_PRIMARY}; border: none;"
-        )
-        self.lbl_branch_desc = QLabel("Chụp từ Webcam hoặc nhập biển số để phân nhánh Cư dân / Vãng lai.")
+        self.lbl_branch_title.setObjectName("GateResultTitle")
+        self.lbl_branch_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_branch_title.setWordWrap(True)
+        self.lbl_branch_desc = QLabel()
+        self.lbl_branch_desc.setObjectName("GateResultDescription")
         self.lbl_branch_desc.setWordWrap(True)
-        self.lbl_branch_desc.setStyleSheet(f"font-size: 12px; color: {Colors.TEXT_SECONDARY}; border: none;")
+        self.lbl_branch_desc.hide()
         banner_lay.addWidget(self.lbl_branch_title)
         banner_lay.addWidget(self.lbl_branch_desc)
         right_card.body_layout.addWidget(self.banner_frame)
@@ -194,33 +141,59 @@ class GateInView(QWidget):
         self.detail_stack = QStackedWidget()
 
         # Page 0: Waiting
-        wait_page = QWidget()
-        wait_lay = QVBoxLayout(wait_page)
-        wait_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_wait = QLabel("Chưa có dữ liệu đối chiếu.\nHãy chụp ảnh biển số hoặc bấm 'Tra cứu lại'.")
-        lbl_wait.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_wait.setStyleSheet(f"font-size: 13px; color: {Colors.TEXT_MUTED};")
-        wait_lay.addWidget(lbl_wait)
-        self.detail_stack.addWidget(wait_page)
+        self.detail_stack.addWidget(QWidget())
 
         # Page 1: Resident (2.2.3.1)
         res_page = QWidget()
-        res_form = QFormLayout(res_page)
-        res_form.setSpacing(10)
-        self.lbl_res_owner = QLabel("-")
-        self.lbl_res_owner.setStyleSheet("font-weight: 700; font-size: 13.5px;")
-        self.lbl_res_apt = QLabel("-")
-        self.lbl_res_phone = QLabel("-")
-        self.lbl_res_type = QLabel("-")
-        self.lbl_res_slot = QLabel("-")
-        self.lbl_res_slot.setStyleSheet(f"font-family: {Fonts.MONO_FAMILY}; font-weight: 700; color: {Colors.ROYAL_BLUE};")
-        self.lbl_res_zone = QLabel("-")
-        res_form.addRow("Chủ phương tiện:", self.lbl_res_owner)
-        res_form.addRow("Căn hộ:", self.lbl_res_apt)
-        res_form.addRow("Số điện thoại:", self.lbl_res_phone)
-        res_form.addRow("Loại xe:", self.lbl_res_type)
-        res_form.addRow("Vị trí cố định:", self.lbl_res_slot)
-        res_form.addRow("Khu vực:", self.lbl_res_zone)
+        res_layout = QVBoxLayout(res_page)
+        res_layout.setContentsMargins(0, 0, 0, 0)
+        res_layout.setSpacing(10)
+        self.lbl_res_photo = QLabel("Chưa có ảnh xe đã đăng ký")
+        self.lbl_res_photo.setObjectName("GatePhoto")
+        self.lbl_res_photo.setAccessibleName("Ảnh xe đã đăng ký")
+        self.lbl_res_photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_res_photo.setFixedSize(260, 160)
+        res_layout.addWidget(self.lbl_res_photo, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        owner_title = QLabel("Thông tin cư dân")
+        owner_title.setProperty("class", "GateSectionTitle")
+        res_layout.addWidget(owner_title)
+        owner_form = QFormLayout()
+        owner_form.setSpacing(7)
+        self._res_owner_fields: Dict[str, QLabel] = {}
+        for key, label in (
+            ("ho_ten", "Chủ xe:"),
+            ("ma_can_ho", "Căn hộ:"),
+            ("so_dien_thoai", "Số điện thoại:"),
+        ):
+            value = QLabel("—")
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setWordWrap(True)
+            self._res_owner_fields[key] = value
+            owner_form.addRow(label, value)
+        res_layout.addLayout(owner_form)
+
+        vehicle_title = QLabel("Thông tin xe")
+        vehicle_title.setProperty("class", "GateSectionTitle")
+        res_layout.addWidget(vehicle_title)
+        vehicle_form = QFormLayout()
+        vehicle_form.setSpacing(7)
+        self._res_vehicle_fields: Dict[str, QLabel] = {}
+        for key, label in (
+            ("bien_so_xe", "Biển số:"),
+            ("ma_loai_xe", "Loại xe:"),
+            ("ten_hang_dong_xe", "Hãng xe:"),
+            ("mau_xe", "Màu xe:"),
+            ("ten_vi_tri_co_dinh", "Vị trí cố định:"),
+            ("ten_khu_vuc", "Khu vực:"),
+        ):
+            value = QLabel("—")
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setWordWrap(True)
+            self._res_vehicle_fields[key] = value
+            vehicle_form.addRow(label, value)
+        res_layout.addLayout(vehicle_form)
+        res_layout.addStretch(1)
         self.detail_stack.addWidget(res_page)
 
         # Page 2: Visitor Ticketless (2.2.3.2)
@@ -231,9 +204,8 @@ class GateInView(QWidget):
         self.cbo_vis_type.addItem("Ô tô (O_TO)", VehicleTypes.O_TO.value)
         self.cbo_vis_type.addItem("Xe máy (XE_MAY)", VehicleTypes.XE_MAY.value)
         self.cbo_vis_assign = QComboBox()
-        self.lbl_vis_ticketless = QLabel("Định danh trực tiếp bằng biển số (Không phát thẻ nhựa)")
+        self.lbl_vis_ticketless = QLabel("Định danh trực tiếp bằng biển số")
         self.lbl_vis_ticketless.setWordWrap(True)
-        self.lbl_vis_ticketless.setStyleSheet(f"color: {Colors.INFO_TEXT}; font-weight: 600;")
         vis_form.addRow("Loại phương tiện:", self.cbo_vis_type)
         vis_form.addRow("Gán ô đỗ / khu vực:", self.cbo_vis_assign)
         vis_form.addRow("Hình thức:", self.lbl_vis_ticketless)
@@ -243,22 +215,21 @@ class GateInView(QWidget):
 
         # Trạng thái Barie & Nút mở cổng
         barie_box = QFrame()
-        barie_box.setStyleSheet(
-            f"background-color: {Colors.BG_APP}; border: 1px solid {Colors.BORDER}; border-radius: 10px;"
-        )
+        barie_box.setObjectName("GateBarrier")
         barie_lay = QHBoxLayout(barie_box)
         barie_lay.setContentsMargins(12, 10, 12, 10)
-        lbl_b_title = QLabel("Trạng thái Barie Cổng Vào:")
-        lbl_b_title.setStyleSheet("font-weight: 600; border: none;")
+        lbl_b_title = QLabel("Trạng thái barie cổng vào")
+        lbl_b_title.setProperty("class", "GateSectionTitle")
         self.badge_barrier = StatusBadge("ĐANG ĐÓNG", "neutral")
         barie_lay.addWidget(lbl_b_title)
         barie_lay.addStretch(1)
         barie_lay.addWidget(self.badge_barrier)
         right_card.body_layout.addWidget(barie_box)
 
-        self.btn_open_gate = QPushButton("MỞ CỔNG CHO VÀO (Enter)")
+        self.btn_open_gate = QPushButton("MỞ CỔNG CHO VÀO")
+        self.btn_open_gate.setObjectName("GateOpen")
         self.btn_open_gate.setEnabled(False)
-        set_button_variant(self.btn_open_gate, "success", "lg")
+        set_button_variant(self.btn_open_gate, "warning", "lg")
         right_card.body_layout.addWidget(self.btn_open_gate)
 
         body.addWidget(right_card, 45)
@@ -277,15 +248,12 @@ class GateInView(QWidget):
         self._camera.camera_stopped.connect(self._on_camera_stopped)
 
         self.btn_toggle_cam.clicked.connect(self._toggle_camera)
-        self.btn_load_sample.clicked.connect(self._on_load_sample_image)
         self.btn_capture_ocr.clicked.connect(self.capture_and_recognize)
-        self.btn_recheck.clicked.connect(self.controller.check_current_plate)
         self.btn_open_gate.clicked.connect(self.controller.confirm_gate_in)
         self.cbo_vis_type.currentIndexChanged.connect(self._populate_visitor_targets)
 
         self._shortcut_space.activated.connect(self.capture_and_recognize)
         self._shortcut_enter.activated.connect(self._on_enter_shortcut)
-        self.txt_plate.returnPressed.connect(self.controller.check_current_plate)
 
     # --------------------------------------------------------------------------
     # QUẢN LÝ VÒNG ĐỜI CAMERA (TRÁNH XUNG ĐỘT CAMERA GIỮA CỔNG VÀO / CỔNG RA)
@@ -300,8 +268,7 @@ class GateInView(QWidget):
         super().hideEvent(event)
 
     def start_camera(self) -> None:
-        cam_idx = int(self.cbo_camera.currentData() or 0)
-        self._camera.start_camera(cam_idx)
+        self._camera.start_camera()
 
     def stop_camera(self) -> None:
         self._camera.stop_camera()
@@ -312,134 +279,95 @@ class GateInView(QWidget):
         else:
             self.start_camera()
 
-    def _on_camera_started(self, idx: int) -> None:
+    def _on_camera_started(self, _idx: int) -> None:
         self.btn_toggle_cam.setText("Tắt Camera")
         set_button_variant(self.btn_toggle_cam, "danger", "sm")
-        self.lbl_sub.setText(f"Webcam {idx} đang hoạt động 30 FPS · Sẵn sàng chụp biển số")
 
     def _on_camera_stopped(self) -> None:
         self.btn_toggle_cam.setText("Bật Camera")
         set_button_variant(self.btn_toggle_cam, "teal", "sm")
+        if not self.lbl_video.pixmap().isNull():
+            self.lbl_video.setText(self._CAMERA_HINT)
 
     def _on_camera_error(self, message: str) -> None:
-        self.lbl_video.setText(f"{message}\n\nBạn vẫn có thể bấm 'Nạp ảnh từ máy' hoặc nhập tay biển số.")
+        self.lbl_video.setText(message)
         self._on_camera_stopped()
 
     def _on_camera_frame(self, qimg: QImage, _frame_bgr: Any) -> None:
-        if qimg.isNull():
-            return
-        # Vẽ khung ngắm Viewfinder ở trung tâm khung hình
-        annotated = qimg.copy()
-        painter = QPainter(annotated)
-        w, h = annotated.width(), annotated.height()
-        box_w, box_h = int(w * 0.52), int(h * 0.34)
-        x1, y1 = (w - box_w) // 2, (h - box_h) // 2
-        pen = QPen(QColor(Colors.SUCCESS), 2, Qt.PenStyle.DashLine)
-        painter.setPen(pen)
-        painter.drawRect(x1, y1, box_w, box_h)
-        painter.end()
-
-        pix = QPixmap.fromImage(annotated).scaled(
-            self.lbl_video.size(),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        self.lbl_video.setPixmap(pix)
-
-    def _on_load_sample_image(self) -> None:
-        file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Chọn ảnh biển số xe",
-            "",
-            "Ảnh (*.jpg *.jpeg *.png *.bmp)",
-        )
-        if not file_path:
-            return
-        img = cv2.imread(file_path)
-        if img is None:
-            ToastNotification.show_toast(self, "Không thể đọc file ảnh đã chọn.", variant="danger")
-            return
-        self._camera.set_mock_frame(img)
-        self._captured_bgr = img
-        self._run_ocr_on_frame(img)
+        show_camera_frame(self.lbl_video, qimg)
 
     # --------------------------------------------------------------------------
     # CHỤP FRAME & CHẠY AI OCR BẤT ĐỒNG BỘ
     # --------------------------------------------------------------------------
     def capture_and_recognize(self) -> None:
+        if not self.btn_capture_ocr.isEnabled():
+            return
         if self._ocr_worker is not None and self._ocr_worker.isRunning():
             return
-        frame = self._camera.capture_snapshot()
+        frame = self._camera.capture_snapshot() if not self.lbl_video.pixmap().isNull() else None
         if frame is None:
             ToastNotification.show_toast(
                 self,
-                "Chưa có khung hình Webcam. Hãy bật Camera hoặc nạp ảnh từ máy.",
+                "Chưa có hình ảnh từ camera. Hãy bật camera rồi nhận diện biển số.",
                 variant="warning",
             )
             return
-        self._captured_bgr = frame
         self._run_ocr_on_frame(frame)
 
     def _run_ocr_on_frame(self, frame_bgr: np.ndarray) -> None:
+        ToastNotification.dismiss_top(self)
         self.btn_capture_ocr.setEnabled(False)
-        self.btn_capture_ocr.setText("ĐANG NHẬN DIỆN AI...")
-        self.badge_engine.setText("Đang phân tích...")
-        self.badge_engine.set_variant("info")
+        self.btn_capture_ocr.setText("Đang nhận diện…")
+        self._clear_recognition()
+        self._captured_bgr = frame_bgr
 
         self._ocr_worker = PlateRecognitionWorker(frame_bgr, recognizer=self._recognizer, parent=self)
         self._ocr_worker.recognition_finished.connect(self._on_ocr_finished)
         self._ocr_worker.start()
 
     def _on_ocr_finished(self, result: Dict[str, Any]) -> None:
-        self.btn_capture_ocr.setEnabled(True)
-        self.btn_capture_ocr.setText("CHỤP & NHẬN DIỆN BIỂN SỐ (Space)")
+        try:
+            plate = normalize_plate(str(result.get("bien_so") or ""))
+            if not result.get("success") or not plate:
+                self._captured_bgr = None
+                ToastNotification.show_toast(
+                    self, "Không đọc được biển số. Hãy thử nhận diện lại.", variant="warning",
+                )
+                return
 
-        crop_qimg = result.get("plate_crop_qimage")
-        if isinstance(crop_qimg, QImage) and not crop_qimg.isNull():
-            pix = QPixmap.fromImage(crop_qimg).scaled(
-                self.lbl_plate_crop.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            self.lbl_plate_crop.setPixmap(pix)
+            crop_qimg = result.get("plate_crop_qimage")
+            if isinstance(crop_qimg, QImage):
+                show_plate_crop(self.lbl_plate_crop, crop_qimg)
 
-        engine = str(result.get("engine_used") or "AI OCR")
-        conf_pct = int(float(result.get("confidence") or 0.0) * 100)
-        elapsed_ms = int(result.get("elapsed_ms") or 0)
-        self.lbl_elapsed.setText(f"{elapsed_ms} ms")
-
-        plate = str(result.get("bien_so") or "").strip()
-        if result.get("success") and plate:
-            self.badge_engine.setText(f"{engine} · {conf_pct}%")
-            self.badge_engine.set_variant("success")
-            self.txt_plate.setText(plate)
-            self.check_current_plate(detected_type=str(result.get("loai_xe") or ""))
-        else:
-            self.badge_engine.setText("Không đọc rõ — Nhập tay")
-            self.badge_engine.set_variant("warning")
-            ToastNotification.show_toast(
-                self,
-                "AI chưa đọc rõ biển số, vui lòng nhập hoặc chỉnh sửa lại.",
-                variant="warning",
-            )
-            self.txt_plate.setFocus()
+            conf_pct = round(float(result.get("confidence") or 0.0) * 100)
+            elapsed_ms = int(result.get("elapsed_ms") or 0)
+            self.badge_confidence.setText(f"{conf_pct}% · {elapsed_ms} ms")
+            self.badge_confidence.show()
+            self.lbl_plate.setText(plate)
+            if self.controller.lookup_plate(plate, detected_type=str(result.get("loai_xe") or "")):
+                ToastNotification.show_toast(
+                    self, f"Nhận diện thành công biển số {plate}.", variant="success", from_top=True,
+                )
+        finally:
+            self.btn_capture_ocr.setText(self._CAPTURE_TEXT)
+            self.btn_capture_ocr.setEnabled(True)
 
     # --------------------------------------------------------------------------
     # ĐỐI CHIẾU SERVER & XÁC NHẬN MỞ CỔNG VÀO
     # --------------------------------------------------------------------------
-    def check_current_plate(self, detected_type: str = "") -> None:
-        return self.controller.check_current_plate(detected_type)
+    def _show_branch(self, state: str, title: str, description: str = "") -> None:
+        self.lbl_branch_title.setText(title)
+        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        self.lbl_branch_title.setAlignment(left if state == "blocked" else Qt.AlignmentFlag.AlignCenter)
+        self.lbl_branch_desc.setText(description)
+        self.lbl_branch_desc.setVisible(bool(description))
+        set_gate_result_style(self.banner_frame, self.lbl_branch_title, state)
 
     def _apply_error_state(self, error_msg: str) -> None:
         self._check_data = None
         self.btn_open_gate.setEnabled(False)
         self.detail_stack.setCurrentIndex(0)
-        self.banner_frame.setStyleSheet(
-            f"background-color: {Colors.ERROR_BG}; border: 1px solid {Colors.ERROR_BORDER}; border-radius: 10px;"
-        )
-        self.lbl_branch_title.setText("CẢNH BÁO KHÔNG CHO VÀO BÃI")
-        self.lbl_branch_title.setStyleSheet(f"font-size: 14px; font-weight: 800; color: {Colors.ERROR_TEXT}; border: none;")
-        self.lbl_branch_desc.setText(error_msg)
+        self._show_branch("blocked", "CẢNH BÁO KHÔNG CHO VÀO BÃI", error_msg)
         ToastNotification.show_toast(self, error_msg, variant="danger", duration_ms=4500)
 
     def apply_check_result(self, data: Dict[str, Any]) -> None:
@@ -450,36 +378,17 @@ class GateInView(QWidget):
         self.badge_barrier.set_variant("neutral")
 
         if branch == "cu_dan":
-            self.banner_frame.setStyleSheet(
-                f"background-color: {Colors.SUCCESS_BG}; border: 1px solid {Colors.SUCCESS_BORDER}; border-radius: 10px;"
-            )
-            self.lbl_branch_title.setText("XE ĐÃ ĐĂNG KÝ CỦA CƯ DÂN (2.2.3.1)")
-            self.lbl_branch_title.setStyleSheet(
-                f"font-size: 14px; font-weight: 800; color: {Colors.SUCCESS_TEXT}; border: none;"
-            )
-            self.lbl_branch_desc.setText(str(data.get("ghi_chu") or "Miễn thu phí lượt tại cổng."))
-
-            owner = data.get("chu_xe") or {}
-            self.lbl_res_owner.setText(str(owner.get("ho_ten") or "-"))
-            self.lbl_res_apt.setText(f"{owner.get('ma_can_ho', '-')} (Tòa {owner.get('toa_nha', '-')})")
-            self.lbl_res_phone.setText(str(owner.get("so_dien_thoai") or "-"))
-            vtype = str(data.get("ma_loai_xe") or VehicleTypes.O_TO.value)
-            self.lbl_res_type.setText("Ô tô" if vtype == VehicleTypes.O_TO.value else "Xe máy")
-            slot_txt = str(data.get("ten_vi_tri_co_dinh") or data.get("ma_vi_tri_co_dinh") or "Theo khu vực xe máy")
-            self.lbl_res_slot.setText(slot_txt)
-            self.lbl_res_zone.setText(str(data.get("ten_khu_vuc") or data.get("ma_khu_vuc") or "-"))
+            blocked = data.get("ly_do_chan_vao") or ""
+            if blocked:
+                self._show_branch("blocked", "CẢNH BÁO KHÔNG CHO VÀO BÃI", blocked)
+            else:
+                self._show_branch("registered", "XE ĐÃ ĐĂNG KÝ CỦA CƯ DÂN")
+            self._show_resident_vehicle(data)
 
             self.detail_stack.setCurrentIndex(1)
-            self.btn_open_gate.setEnabled(True)
+            self.btn_open_gate.setEnabled(not blocked)
         else:
-            self.banner_frame.setStyleSheet(
-                f"background-color: {Colors.INFO_BG}; border: 1px solid {Colors.INFO_BORDER}; border-radius: 10px;"
-            )
-            self.lbl_branch_title.setText("KHÁCH VÃNG LAI — TICKETLESS (2.2.3.2)")
-            self.lbl_branch_title.setStyleSheet(
-                f"font-size: 14px; font-weight: 800; color: {Colors.INFO_TEXT}; border: none;"
-            )
-            self.lbl_branch_desc.setText(str(data.get("ghi_chu") or "Định danh bằng biển số xe, tự động gợi ý vị trí trống."))
+            self._show_branch("visitor", "Khách vãng lai")
 
             self._available_car_slots = list(data.get("available_car_slots") or [])
             self._available_moto_zones = list(data.get("available_moto_zones") or [])
@@ -493,6 +402,37 @@ class GateInView(QWidget):
 
             self.detail_stack.setCurrentIndex(2)
             self.btn_open_gate.setEnabled(self.cbo_vis_assign.count() > 0)
+
+    def _show_resident_vehicle(self, data: Dict[str, Any]) -> None:
+        values = dict(data)
+        values["ma_loai_xe"] = {VehicleTypes.O_TO.value: "Ô tô", VehicleTypes.XE_MAY.value: "Xe máy"}.get(
+            data.get("ma_loai_xe")
+        )
+        values["ten_vi_tri_co_dinh"] = data.get("ten_vi_tri_co_dinh") or data.get("ma_vi_tri_co_dinh")
+        values["ten_khu_vuc"] = data.get("ten_khu_vuc") or data.get("ma_khu_vuc")
+        for key, label in self._res_vehicle_fields.items():
+            label.setText(str(values.get(key) or "—"))
+
+        owner = dict(data.get("chu_xe") or {})
+        if owner.get("ma_can_ho") and owner.get("toa_nha"):
+            owner["ma_can_ho"] = f"{owner['ma_can_ho']} (Tòa {owner['toa_nha']})"
+        for key, label in self._res_owner_fields.items():
+            label.setText(str(owner.get(key) or "—"))
+
+        self.lbl_res_photo.setText("Chưa có ảnh xe đã đăng ký")
+        encoded = data.get("anh_xe_base64")
+        if encoded:
+            try:
+                raw = base64.b64decode(encoded, validate=True)
+            except (TypeError, ValueError):
+                return
+            pixmap = QPixmap()
+            if pixmap.loadFromData(raw):
+                self.lbl_res_photo.setPixmap(pixmap.scaled(
+                    self.lbl_res_photo.contentsRect().size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                ))
 
     def _populate_visitor_targets(self) -> None:
         vtype = str(self.cbo_vis_type.currentData() or VehicleTypes.O_TO.value)
@@ -513,29 +453,26 @@ class GateInView(QWidget):
             self.btn_open_gate.setEnabled(self.cbo_vis_assign.count() > 0)
 
     def _on_enter_shortcut(self) -> None:
-        if self.btn_open_gate.isEnabled() and not self.txt_plate.hasFocus():
+        if self.btn_open_gate.isEnabled():
             self.confirm_gate_in()
 
     def confirm_gate_in(self) -> None:
         return self.controller.confirm_gate_in()
 
     def _reset_after_entry(self) -> None:
+        self._clear_recognition()
+        self.btn_capture_ocr.setEnabled(True)
+
+    def _clear_recognition(self) -> None:
         self._check_data = None
         self._captured_bgr = None
-        self.txt_plate.clear()
-        self.lbl_plate_crop.clear()
-        self.lbl_plate_crop.setText("Ảnh cắt\nbiển số")
-        self.badge_engine.setText("Sẵn sàng lượt mới")
-        self.badge_engine.set_variant("neutral")
+        self.lbl_plate.setText("—")
+        self.lbl_plate_crop.setFixedSize(PLATE_PREVIEW_SIZE)
+        self.lbl_plate_crop.setText("Ảnh biển số")
+        self.badge_confidence.clear()
+        self.badge_confidence.hide()
         self.badge_barrier.setText("ĐANG ĐÓNG")
         self.badge_barrier.set_variant("neutral")
         self.detail_stack.setCurrentIndex(0)
-        self.banner_frame.setStyleSheet(
-            f"background-color: {Colors.BG_ELEVATED}; border: 1px solid {Colors.BORDER}; border-radius: 10px;"
-        )
-        self.lbl_branch_title.setText("CHỜ NHẬN DIỆN BIỂN SỐ")
-        self.lbl_branch_title.setStyleSheet(
-            f"font-size: 14px; font-weight: 800; color: {Colors.TEXT_PRIMARY}; border: none;"
-        )
-        self.lbl_branch_desc.setText("Chụp từ Webcam hoặc nhập biển số để phân nhánh Cư dân / Vãng lai.")
+        self._show_branch("waiting", "CHỜ NHẬN DIỆN BIỂN SỐ")
         self.btn_open_gate.setEnabled(False)

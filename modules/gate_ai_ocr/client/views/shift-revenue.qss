@@ -1,0 +1,144 @@
+QLabel, QPushButton, QLineEdit, QHeaderView, QTableWidget, QCalendarWidget,
+QCalendarWidget QAbstractItemView, QCalendarWidget QToolButton, QCalendarWidget QSpinBox, QCalendarWidget QMenu {
+    font-family: "Times New Roman";
+    font-size: 15px;
+    color: #24392F;
+}
+
+QScrollArea#ShiftRevenueScroll {
+    background-color: transparent;
+    border: none;
+}
+
+QFrame#SectionCard, QFrame#StatCard, QFrame#ShiftTotalCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QFrame#ShiftTotalCard {
+    background-color: #E7EFEA;
+    border-top-color: #D9B061;
+}
+
+QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 17px;
+    font-weight: 700;
+}
+
+QLabel#ShiftStatTitle {
+    color: #24392F;
+    font-weight: 700;
+}
+
+QLabel#ShiftStatValue {
+    color: #1F6F54;
+    font-size: 28px;
+    font-weight: 700;
+}
+
+QLabel#ShiftStatCaption, QLabel#ClosedShiftNote {
+    color: #465E52;
+    font-size: 14px;
+}
+
+QLabel#ClosedShiftNote {
+    background-color: #F0F3EF;
+    border: 1px solid #D0DCD4;
+    border-left: 3px solid #D9B061;
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+
+QLabel#ShiftStatus, QLabel#ShiftPaymentMethod {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+    border-radius: 9px;
+    padding: 4px 9px;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#ShiftStatus[shiftOpen="false"] {
+    background-color: #F0F3EF;
+    color: #465E52;
+}
+
+QLabel#ShiftPaymentMethod[paymentQr="true"] {
+    background-color: #F3E7CB;
+    color: #694515;
+}
+
+QPushButton#CloseShift {
+    background-color: #D9B061;
+    border: 1px solid #B58C45;
+    color: #302517;
+    padding: 6px 12px;
+}
+
+QPushButton#CloseShift:hover {
+    background-color: #E4BF76;
+}
+
+QPushButton#CloseShift:pressed {
+    background-color: #CDA258;
+}
+
+QPushButton#CloseShift:focus {
+    border-color: #805619;
+}
+
+QPushButton#CloseShift:disabled {
+    background-color: #EAEBE5;
+    border-color: #CDD6CB;
+    color: #58685E;
+}
+
+QPushButton#ShiftToday {
+    background-color: #F5F4F0;
+    border: 1px solid #BECFC6;
+    color: #24392F;
+}
+
+QPushButton#ShiftToday:hover, QPushButton#ShiftToday:focus {
+    background-color: #D8E4DF;
+    border-color: #1F6F54;
+}
+
+QTableWidget {
+    background-color: transparent;
+    border: 1px solid #BECFC6;
+}
+
+QTableWidget::item {
+    border-right: 1px solid #E0E8E2;
+}
+
+QHeaderView::section {
+    border-right: 1px solid #BECFC6;
+}
+
+QCalendarWidget {
+    min-height: 216px;
+    selection-background-color: #1F6F54;
+    selection-color: #F5F4F0;
+}
+
+QCalendarWidget QTableView {
+    background-color: #FCFBF8;
+    alternate-background-color: #E7EFEA;
+    gridline-color: #D0DCD4;
+    border: 1px solid #BECFC6;
+    border-radius: 0;
+}
+
+QCalendarWidget QTableView::item:selected {
+    background-color: #1F6F54;
+    color: #F5F4F0;
+}
+
+QMessageBox, QInputDialog {
+    background-color: #F5F4F0;
+}

@@ -6,11 +6,12 @@ from modules.core_network.client.controllers.view_controller import ViewControll
 
 
 class ShiftRevenueController(ViewController):
-    def refresh_data(self, ma_ca_lam_viec: Optional[str] = None) -> None:
+    def refresh_data(self, ma_ca_lam_viec: Optional[str] = None) -> bool:
         view = self.view
         if self.socket_client is None or not self.socket_client.is_connected():
-            view.lbl_shift_meta.setText("Chưa kết nối tới Server.")
-            return
+            if view.isVisible():
+                ToastNotification.show_toast(view, "Chưa kết nối tới Server.", variant="danger")
+            return False
         payload = {"ma_ca_lam_viec": ma_ca_lam_viec} if ma_ca_lam_viec else {}
         resp = self.socket_client.call(Actions.SHIFT_GET_REVENUE, payload)
         if not resp.get("ok"):
@@ -19,8 +20,21 @@ class ShiftRevenueController(ViewController):
                 str(resp.get("error") or "Không thể tải doanh thu ca."),
                 variant="danger",
             )
-            return
+            return False
         view.apply_shift_data(resp.get("data") or {})
+        return True
+
+    def refresh_schedule(self) -> None:
+        view = self.view
+        if self.socket_client is None or not self.socket_client.is_connected():
+            return
+        resp = self.socket_client.call(Actions.SHIFT_LIST_SCHEDULE, {"thang": view.schedule.month()})
+        if resp.get("ok"):
+            view.schedule.set_shifts((resp.get("data") or {}).get("items") or [])
+        else:
+            ToastNotification.show_toast(
+                view, str(resp.get("error") or "Không thể tải lịch làm việc."), variant="danger",
+            )
 
     def _on_close_shift_clicked(self) -> None:
         view = self.view
@@ -61,4 +75,4 @@ class ShiftRevenueController(ViewController):
             variant="success",
             duration_ms=4500,
         )
-        self.refresh_data()
+        view.refresh_data()
