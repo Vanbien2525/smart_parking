@@ -1,0 +1,95 @@
+QLabel, QLineEdit, QPushButton, QComboBox, QDoubleSpinBox, QAbstractItemView, QHeaderView {
+    font-family: "Times New Roman";
+    font-size: 15px;
+    color: #24392F;
+}
+
+QFrame#SectionCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+QLabel#PricingDetailAmount {
+    color: #1F6F54;
+    font-size: 25px;
+    font-weight: 700;
+}
+
+QTableWidget {
+    background-color: transparent;
+    border-color: #BECFC6;
+}
+
+QTableWidget::item {
+    padding: 4px 8px;
+}
+
+QComboBox, QDoubleSpinBox, QPushButton[variant="default"] {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    color: #24392F;
+}
+
+QComboBox:focus, QDoubleSpinBox:focus, QPushButton[variant="default"]:hover {
+    border-color: #1F6F54;
+}
+
+QComboBox:disabled {
+    background-color: #F0F3EF;
+    border-color: #D0DCD4;
+    color: #465E52;
+}
+
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 20px;
+    border: none;
+    background: transparent;
+}
+
+QComboBox::down-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+    width: 12px;
+    height: 12px;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #FCFBF8;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QDoubleSpinBox QLineEdit {
+    background-color: transparent;
+    border: none;
+    padding: 0;
+}
+
+QDialog {
+    background-color: #F5F4F0;
+}
+
+QPushButton[variant="danger"] {
+    background-color: #D9B061;
+    color: #302517;
+    border: 1px solid #B58C45;
+}
+
+QPushButton[variant="danger"]:hover {
+    background-color: #E4BF76;
+}
+
+QPushButton[variant="danger"]:disabled {
+    background-color: #EAEBE5;
+    color: #58685E;
+    border-color: #CDD6CB;
+}

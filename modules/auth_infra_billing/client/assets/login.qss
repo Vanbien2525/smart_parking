@@ -1,0 +1,189 @@
+QDialog#LuxuryLogin {
+    background-color: #F9FBFC;
+}
+
+QFrame#LoginForm {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1,
+        stop: 0 rgba(249, 253, 255, 151),
+        stop: 0.49 rgba(247, 251, 254, 108),
+        stop: 1 rgba(250, 252, 255, 139));
+    border: 1px solid rgba(255, 255, 255, 216);
+    border-radius: 18px;
+}
+
+QFrame#LoginBrandRule {
+    background-color: #8B98A5;
+}
+
+QLabel#LoginBrand, QLabel#LoginHeading, QLabel#RecoveryHeading {
+    font-family: "Georgia";
+    font-size: 38px;
+    font-weight: normal;
+    background-color: transparent;
+}
+
+QLabel#LoginBrand {
+    color: #26323D;
+}
+
+QLabel#LoginEstate {
+    color: #4D5D6B;
+    font-size: 11px;
+    font-weight: 600;
+    background-color: transparent;
+}
+
+QLabel#LoginHeading {
+    color: #1C2935;
+}
+
+QLabel#RecoveryHeading {
+    font-size: 32px;
+    color: #1C2935;
+}
+
+QLabel#RecoveryStep {
+    background-color: rgba(255, 255, 255, 85);
+    color: #475D70;
+    border: 1px solid rgba(132, 151, 167, 130);
+    border-radius: 5px;
+    padding: 5px 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#RecoveryStep[phase="current"] {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+        stop: 0 #FAFCFE, stop: 1 #CFD9E1);
+    border-color: #869AAC;
+    color: #20394A;
+}
+
+QLabel#RecoveryStep[phase="done"] {
+    background-color: rgba(228, 237, 244, 200);
+    color: #304959;
+}
+
+QLabel#RecoveryHint {
+    color: #364F62;
+    font-size: 12px;
+}
+
+QLabel#LoginFieldLabel {
+    color: #283745;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QLineEdit[loginField="true"] {
+    min-height: 25px;
+    padding: 8px 12px;
+    font-size: 14px;
+    color: #24313D;
+    placeholder-text-color: #4F6170;
+    background-color: rgba(255, 255, 255, 139);
+    border: 1px solid rgba(126, 146, 163, 175);
+    border-radius: 7px;
+    selection-color: #1C2935;
+    selection-background-color: #DBE4EB;
+}
+
+QLineEdit[loginField="true"]:focus {
+    background-color: rgba(255, 255, 255, 172);
+    border: 1.5px solid #657A8B;
+}
+
+QLineEdit#RecoveryCode {
+    font-family: "Consolas";
+    font-size: 17px;
+    font-weight: 600;
+}
+
+QPushButton#LoginSubmit {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+        stop: 0 #FAFCFE, stop: 0.46 #E7ECF0, stop: 0.5 #D9E1E7, stop: 1 #C1CCD5);
+    color: #1E2D3A;
+    border: 1px solid #A5B3C0;
+    border-radius: 7px;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 8px 14px;
+}
+
+QPushButton#LoginSubmit:hover {
+    background-color: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+        stop: 0 #FFFFFF, stop: 0.46 #EFF3F7, stop: 0.5 #DEE7EF, stop: 1 #C8D4DE);
+}
+
+QPushButton#LoginSubmit:pressed {
+    background-color: #C3CDD6;
+}
+
+QPushButton#LoginSubmit:focus {
+    border: 2px solid #637A8D;
+}
+
+QPushButton#LoginSubmit:disabled {
+    background-color: #E8ECEF;
+    border-color: #CFD7DD;
+    color: #66727C;
+}
+
+QPushButton#LoginPasswordToggle {
+    color: #2D4557;
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    min-height: 15px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 9px;
+}
+
+QToolButton#LoginLayoutSwitch {
+    background-color: transparent;
+    border: none;
+    outline: none;
+    padding: 0;
+}
+
+QPushButton#LoginPasswordToggle:hover {
+    background-color: #E8EFF4;
+    color: #2C4354;
+}
+
+QPushButton#LoginPasswordToggle:focus {
+    border-color: #657A8B;
+}
+
+QPushButton#LoginForgot {
+    color: #2D4557;
+    background-color: transparent;
+    border: none;
+    outline: none;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 9px;
+}
+
+QPushButton#LoginForgot:hover, QPushButton#LoginForgot:focus, QPushButton#LoginForgot:pressed {
+    color: #213B4D;
+    background-color: transparent;
+    border: none;
+    text-decoration: underline;
+}
+
+QPushButton#LoginForgot:disabled {
+    color: #526777;
+    text-decoration: none;
+}
+
+QLabel#LoginError {
+    background-color: #FFF1F3;
+    color: #802F3E;
+    border: 1px solid #D9AFB9;
+    border-radius: 6px;
+    font-size: 12px;
+    padding: 7px 9px;
+    margin-bottom: 10px;
+}

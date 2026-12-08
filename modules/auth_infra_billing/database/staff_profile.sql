@@ -1,0 +1,3 @@
+ALTER TABLE nhan_vien
+    ADD COLUMN IF NOT EXISTS anh_dai_dien TEXT,
+    ADD COLUMN IF NOT EXISTS dia_chi VARCHAR(255);

@@ -1,4 +1,10 @@
+from pathlib import Path
+
+from PySide6.QtWidgets import QFileDialog
+
+from modules.auth_infra_billing.client.controllers.bills_payment import refresh_invoice_payment_data, show_invoice_receipt
 from modules.auth_infra_billing.client.views.bills_payment_view import InvoiceDetailDialog
+from modules.auth_infra_billing.client.views.invoice_export import write_paid_invoices
 from modules.monitoring_notify_stats.client.theme.components import ToastNotification
 from modules.core_network.shared.protocol import Actions
 from modules.core_network.client.controllers.view_controller import ViewController
@@ -10,7 +16,7 @@ class FinanceController(ViewController):
         if self.socket_client is None or not self.socket_client.is_connected():
             return
         resp = self.socket_client.call(
-            Actions.BILLING_SUMMARY, {"ky_thu_thang_nam": view.txt_period.text().strip()}
+            Actions.BILLING_SUMMARY, view.invoice_filters()
         )
         if resp.get("ok") and resp.get("data"):
             view.apply_summary(resp["data"])
@@ -22,7 +28,7 @@ class FinanceController(ViewController):
         resp = self.socket_client.call(
             Actions.BILLING_LIST_RECEIVABLES,
             {
-                "ky_thu_thang_nam": view.txt_period.text().strip(),
+                **view.invoice_filters(),
                 "trang_thai_hoa_don": view.cbo_recv_status.currentData(),
                 "keyword": view.txt_recv_kw.text().strip(),
             },
@@ -34,85 +40,72 @@ class FinanceController(ViewController):
         view = self.view
         if self.socket_client is None or not self.socket_client.is_connected():
             return
-        resp = self.socket_client.call(
-            Actions.BILLING_LIST_COLLECTED,
-            {
-                "ky_thu_thang_nam": view.txt_period.text().strip(),
-                "hinh_thuc_thanh_toan": view.cbo_method.currentData(),
-                "tu_ngay": view.txt_from_date.text().strip() or None,
-                "den_ngay": view.txt_to_date.text().strip() or None,
-            },
-        )
+        filters = view.invoice_filters()
+        filters["hinh_thuc_thanh_toan"] = view.cbo_method.currentData()
+        resp = self.socket_client.call(Actions.BILLING_LIST_COLLECTED, filters)
         if resp.get("ok") and resp.get("data"):
             view.set_collected(resp["data"].get("items") or [])
 
-    def _generate_invoices(self) -> None:
+    def export_invoices(self) -> None:
         view = self.view
-        if self.socket_client is None or not self.socket_client.is_connected():
+        if view.read_only:
             return
+        if self.socket_client is None or not self.socket_client.is_connected():
+            ToastNotification.show_toast(view.window(), "Chưa kết nối tới máy chủ.", variant="danger")
+            return
+        filters = view.invoice_filters()
         resp = self.socket_client.call(
-            Actions.BILLING_GENERATE_MONTHLY,
-            {"ky_thu_thang_nam": view.txt_period.text().strip()},
+            Actions.BILLING_LIST_COLLECTED,
+            {**filters, "xuat_hoa_don": True, "keyword": view.txt_recv_kw.text().strip()},
         )
         if not resp.get("ok"):
-            ToastNotification.show_toast(view.window(), str(resp.get("error")), variant="danger")
+            ToastNotification.show_toast(view.window(), str(resp.get("error") or "Không tải được hóa đơn."), variant="danger")
             return
-        d = resp.get("data") or {}
-        ToastNotification.show_toast(
-            view.window(),
-            f"Đã đồng bộ hóa đơn kỳ {d.get('ky_thu_thang_nam')}: tạo mới {d.get('created', 0)}, cập nhật {d.get('updated', 0)}.",
-            variant="success",
-        )
-        view.refresh_data()
-
-    def _confirm_cash_payment(self) -> None:
-        view = self.view
-        row = view.tbl_receivables.currentRow()
-        if row < 0 or row >= len(view._receivables):
+        rows = (resp.get("data") or {}).get("items") or []
+        if not rows:
+            ToastNotification.show_toast(view.window(), "Không có hóa đơn đã thanh toán trong phạm vi lọc.", variant="info")
             return
-        inv = view._receivables[row]
-        if self.socket_client is None or not self.socket_client.is_connected():
+        suffix = f"{filters['tu_ngay']}_{filters['den_ngay']}"
+        selection, _ = QFileDialog.getSaveFileName(view, "Xuất hóa đơn", f"hoa-don-da-thanh-toan-{suffix}.pdf", "PDF (*.pdf)")
+        if not selection:
             return
-        resp = self.socket_client.call(
-            Actions.BILLING_CONFIRM_CASH_PAYMENT,
-            {"ma_hoa_don": inv["ma_hoa_don"]},
-        )
-        if not resp.get("ok"):
-            ToastNotification.show_toast(view.window(), str(resp.get("error")), variant="danger")
+        destination = Path(selection)
+        if destination.suffix.lower() != ".pdf":
+            destination = destination.with_name(destination.name + ".pdf")
+        try:
+            count = write_paid_invoices(destination, rows, filters)
+        except OSError as exc:
+            ToastNotification.show_toast(view.window(), f"Không lưu được hóa đơn. {exc}", variant="danger")
             return
         ToastNotification.show_toast(
-            view.window(),
-            f"Đã thu tiền mặt hóa đơn #{inv['ma_hoa_don']} — Biên lai: {(resp.get('data') or {}).get('ma_bien_lai')}",
-            variant="success",
+            view.window(), f"Đã xuất {count} hóa đơn đã thanh toán.", variant="success",
         )
-        view.refresh_data()
 
-    def _open_invoice_detail(self) -> None:
+    def _open_invoice_detail(self, row: int) -> None:
         view = self.view
-        row = view.tbl_receivables.currentRow()
-        if row < 0 or row >= len(view._receivables):
+        if view.invoice_detail is not None or not 0 <= row < len(view._receivables):
             return
         if self.socket_client is None or not self.socket_client.is_connected():
             return
-        resp = self.socket_client.call(
-            Actions.BILLING_GET_INVOICE_DETAIL,
-            {"ma_hoa_don": view._receivables[row]["ma_hoa_don"]},
-        )
-        if resp.get("ok") and resp.get("data"):
-            InvoiceDetailDialog(resp["data"], parent=view).exec()
+        invoice_id = view._receivables[row]["ma_hoa_don"]
+        resp = self.socket_client.call(Actions.BILLING_GET_INVOICE_DETAIL, {"ma_hoa_don": invoice_id})
+        if not resp.get("ok") or not resp.get("data"):
+            ToastNotification.show_toast(view.window(), str(resp.get("error") or "Không tải được chi tiết hóa đơn."),
+                                         variant="danger")
+            return
+        data = resp["data"]
+        detail = InvoiceDetailDialog(data, parent=view, pending_action=None,
+                                     on_action=lambda: show_invoice_receipt(self.socket_client, detail, invoice_id))
+        view.invoice_detail = detail
+        detail.finished.connect(lambda: setattr(view, "invoice_detail", None))
+        detail.finished.connect(detail.deleteLater)
+        detail.open()
 
-    def _open_tx_detail(self) -> None:
+    def refresh_invoice_detail(self) -> None:
+        refresh_invoice_payment_data(self.socket_client, self.view.invoice_detail)
+
+    def _open_tx_detail(self, row: int) -> None:
         view = self.view
-        from modules.auth_infra_billing.client.views.finance_view import TransactionDetailDialog
-
-        row = view.tbl_collected.currentRow()
         if row < 0 or row >= len(view._collected):
             return
-        if self.socket_client is None or not self.socket_client.is_connected():
-            return
-        resp = self.socket_client.call(
-            Actions.BILLING_GET_TRANSACTION_DETAIL,
-            {"ma_giao_dich": view._collected[row]["ma_giao_dich"]},
-        )
-        if resp.get("ok") and resp.get("data"):
-            TransactionDetailDialog(resp["data"], parent=view).exec()
+        show_invoice_receipt(self.socket_client, view, transaction_id=view._collected[row]["ma_giao_dich"])

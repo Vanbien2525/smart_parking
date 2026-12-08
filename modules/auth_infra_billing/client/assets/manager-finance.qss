@@ -1,0 +1,124 @@
+QLabel, QLineEdit, QPushButton, QToolButton, QComboBox, QDateEdit, QCalendarWidget,
+QSpinBox, QAbstractItemView, QHeaderView, QMenu {
+    font-family: "Times New Roman";
+    font-size: 15px;
+    color: #24392F;
+}
+
+QFrame#SectionCard, QFrame#StatCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QFrame#StatCard[financeStat="paid"] {
+    border-top-color: #1F6F54;
+}
+
+QFrame#StatCard[financeStat="debt"] {
+    background-color: #F7F0E0;
+    border-top-color: #D9B061;
+}
+
+QLabel#FinanceStatTitle, QLabel.CardTitle {
+    font-weight: 700;
+}
+
+QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 17px;
+}
+
+QLabel#FinanceStatValue {
+    color: #1F6F54;
+    font-size: 28px;
+    font-weight: 700;
+}
+
+QFrame#StatCard[financeStat="debt"] QLabel#FinanceStatValue {
+    color: #805619;
+}
+
+QLabel#FinanceStatCaption {
+    color: #465E52;
+    font-size: 14px;
+}
+
+QWidget#ManagerFinance QTableWidget {
+    background-color: transparent;
+    border-color: #BECFC6;
+}
+
+QWidget#ManagerFinance QTableWidget::item {
+    padding: 4px 8px;
+}
+
+QComboBox, QDateEdit, QPushButton[variant="default"] {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    color: #24392F;
+}
+
+QComboBox:focus, QDateEdit:focus, QPushButton[variant="default"]:hover {
+    border-color: #1F6F54;
+}
+
+QComboBox::drop-down, QDateEdit::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 20px;
+    border: none;
+    background: transparent;
+}
+
+QComboBox::down-arrow, QDateEdit::down-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+    width: 12px;
+    height: 12px;
+}
+
+QComboBox QAbstractItemView, QCalendarWidget QAbstractItemView {
+    background-color: #FCFBF8;
+    selection-background-color: #1F6F54;
+    selection-color: #F5F4F0;
+}
+
+QCalendarWidget QWidget#qt_calendar_navigationbar {
+    background-color: #D8E4DF;
+}
+
+QCalendarWidget QAbstractItemView::item:selected {
+    background-color: #1F6F54;
+    color: #F5F4F0;
+}
+
+QPushButton#FinanceToday:checked {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+    border-color: #789A8B;
+}
+
+QPushButton#FinanceExport {
+    background-color: #D9B061;
+    color: #302517;
+    border: 1px solid #B58C45;
+    padding: 6px 12px;
+}
+
+QPushButton#FinanceExport:hover {
+    background-color: #E4BF76;
+}
+
+QPushButton#FinanceExport:focus {
+    border-color: #805619;
+}
+
+QDialog {
+    background-color: #F5F4F0;
+}
+
+QScrollArea#FinanceInvoiceScroll, QDialog[managerFinance="true"] QScrollArea#ResidentPageScroll {
+    background-color: transparent;
+    border: none;
+}

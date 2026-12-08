@@ -6,21 +6,47 @@ from modules.core_network.shared.protocol import Actions
 from modules.core_network.client.controllers.view_controller import ViewController
 
 
+def show_invoice_receipt(socket_client, parent, invoice_id=None, *, transaction_id=None) -> None:
+    from modules.auth_infra_billing.client.views.bills_payment_view import ReceiptDialog
+
+    if socket_client is None or not socket_client.is_connected():
+        ToastNotification.show_toast(parent, "Chưa kết nối tới máy chủ.", variant="danger", from_top=True)
+        return
+    payload = {"ma_hoa_don": invoice_id} if transaction_id is None else {"ma_giao_dich": transaction_id}
+    response = socket_client.call(Actions.BILLING_GET_RECEIPT, payload)
+    receipt = (response.get("data") or {}).get("receipt")
+    if not response.get("ok") or not receipt:
+        ToastNotification.show_toast(parent, str(response.get("error") or "Không tải được biên lai."),
+                                     variant="warning", from_top=True)
+        return
+    dialog = ReceiptDialog(receipt, parent=parent)
+    dialog.exec()
+    dialog.deleteLater()
+
+
+def refresh_invoice_payment_data(socket_client, detail) -> None:
+    if detail is None or not detail.isVisible() or socket_client is None or not socket_client.is_connected():
+        return
+    response = socket_client.call(Actions.BILLING_GET_INVOICE_DETAIL, {"ma_hoa_don": detail.invoice["ma_hoa_don"]})
+    if response.get("ok") and response.get("data"):
+        detail.apply_payment_data(response["data"])
+
+
 class PaymentWorkflow06DialogController(ViewController):
     def _start_qr_payment(self) -> None:
         view = self.view
-        view.lbl_msg.setVisible(False)
         if self.socket_client is None or not self.socket_client.is_connected():
-            view._show_msg("Chưa kết nối tới Server.", True)
+            self._show_payment_error("Chưa kết nối tới Server.")
             return
         resp = self.socket_client.call(
             Actions.BILLING_CREATE_QR_PAYMENT,
             {"ma_hoa_don": view.invoice.get("ma_hoa_don")},
         )
         if not resp.get("ok"):
-            view._show_msg(str(resp.get("error") or "Không tạo được mã QR."), True)
+            self._show_payment_error(str(resp.get("error") or "Không tạo được mã QR."))
             return
 
+        ToastNotification.dismiss_top(view)
         data = resp.get("data") or {}
         view._ma_giao_dich = data.get("ma_giao_dich")
         view._remaining_seconds = int(data.get("expires_in_seconds") or 300)
@@ -42,6 +68,7 @@ class PaymentWorkflow06DialogController(ViewController):
         view = self.view
         view._timer.stop()
         if self.socket_client is None or not self.socket_client.is_connected():
+            self._show_payment_error("Chưa kết nối tới Server.")
             return
         resp = self.socket_client.call(
             Actions.BILLING_COMPLETE_QR_PAYMENT,
@@ -52,7 +79,7 @@ class PaymentWorkflow06DialogController(ViewController):
             },
         )
         if not resp.get("ok"):
-            view._show_msg(str(resp.get("error") or "Lỗi xử lý thanh toán QR."), True)
+            self._show_payment_error(str(resp.get("error") or "Lỗi xử lý thanh toán QR."))
             view.stack.setCurrentIndex(0)
             return
 
@@ -61,12 +88,14 @@ class PaymentWorkflow06DialogController(ViewController):
             view.payment_completed = True
             view.accept()
         else:
-            view._show_msg(
+            self._show_payment_error(
                 "Giao dịch lỗi hoặc mã QR quá hạn — hóa đơn vẫn ở trạng thái chưa thanh toán. "
                 "Vui lòng chọn lại hình thức thanh toán.",
-                True,
             )
             view.stack.setCurrentIndex(0)
+
+    def _show_payment_error(self, message: str) -> None:
+        ToastNotification.show_toast(self.view, message, variant="danger", from_top=True)
 
 
 class BillsPaymentController(ViewController):
@@ -96,32 +125,42 @@ class BillsPaymentController(ViewController):
         if resp.get("ok") and resp.get("data"):
             view.set_invoices(resp["data"].get("items") or [])
 
-    def _open_detail(self) -> None:
+    def _open_detail(self, inv=None) -> None:
         view = self.view
         from modules.auth_infra_billing.client.views.bills_payment_view import InvoiceDetailDialog
 
-        inv = view._selected_invoice()
-        if inv is None or self.socket_client is None or not self.socket_client.is_connected():
+        inv = inv or view._selected_invoice()
+        if view.invoice_detail is not None or inv is None or self.socket_client is None or not self.socket_client.is_connected():
             return
         resp = self.socket_client.call(
             Actions.BILLING_GET_INVOICE_DETAIL, {"ma_hoa_don": inv["ma_hoa_don"]}
         )
         if not resp.get("ok"):
-            ToastNotification.show_toast(view.window(), str(resp.get("error")), variant="danger")
+            ToastNotification.show_toast(
+                view, str(resp.get("error") or "Không tải được chi tiết hóa đơn."),
+                variant="danger", from_top=True,
+            )
             return
-        InvoiceDetailDialog(resp.get("data") or {}, parent=view).exec()
+        detail = resp.get("data") or {}
+        dialog = InvoiceDetailDialog(detail, parent=view)
+        view.invoice_detail = dialog
+        try:
+            accepted = dialog.exec() == dialog.DialogCode.Accepted
+            invoice = dialog.invoice or inv
+        finally:
+            view.invoice_detail = None
+            dialog.deleteLater()
+        if accepted:
+            if invoice.get("trang_thai_hoa_don") == "da_thanh_toan":
+                self._open_receipt(invoice)
+            else:
+                view._open_payment(invoice)
 
-    def _open_receipt(self) -> None:
+    def refresh_invoice_detail(self) -> None:
+        refresh_invoice_payment_data(self.socket_client, self.view.invoice_detail)
+
+    def _open_receipt(self, inv=None) -> None:
         view = self.view
-        from modules.auth_infra_billing.client.views.bills_payment_view import ReceiptDialog
-
-        inv = view._selected_invoice()
-        if inv is None or self.socket_client is None or not self.socket_client.is_connected():
-            return
-        resp = self.socket_client.call(
-            Actions.BILLING_GET_RECEIPT, {"ma_hoa_don": inv["ma_hoa_don"]}
-        )
-        if not resp.get("ok"):
-            ToastNotification.show_toast(view.window(), str(resp.get("error")), variant="warning")
-            return
-        ReceiptDialog((resp.get("data") or {}).get("receipt") or {}, parent=view).exec()
+        inv = inv or view._selected_invoice()
+        if inv is not None:
+            show_invoice_receipt(self.socket_client, view, inv["ma_hoa_don"])

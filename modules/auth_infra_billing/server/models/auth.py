@@ -1,5 +1,6 @@
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import bcrypt
 from modules.core_network.server.services.file_logger import FileLogger
 from modules.core_network.server.services.otp_service import OTPService
@@ -86,11 +87,14 @@ class AuthHRModel:
         file_logger: FileLogger,
         otp_service: Optional[OTPService] = None,
         db_provider: Any = None,
+        *,
+        staff_shift_starter: Optional[Callable[[Any, int, datetime], Optional[Dict[str, Any]]]] = None,
     ) -> None:
         self.session_manager = session_manager
         self.file_logger = file_logger
         self.otp_service = otp_service
         self._db_provider = db_provider
+        self._staff_shift_starter = staff_shift_starter
 
     def _db(self) -> Any:
         return _resolve_db(self._db_provider)
@@ -100,7 +104,7 @@ class AuthHRModel:
         """Chuẩn hóa thông tin tài khoản trả về Client (tuyệt đối ẩn mat_khau_bam)."""
         vai_tro = str(row.get("vai_tro") or "")
         ho_ten = row.get("cd_ho_ten") or row.get("nv_ho_ten") or row.get("ten_dang_nhap")
-        return {
+        identity = {
             "ma_tai_khoan": row.get("ma_tai_khoan"),
             "ten_dang_nhap": row.get("ten_dang_nhap"),
             "vai_tro": vai_tro,
@@ -115,12 +119,23 @@ class AuthHRModel:
             "email": row.get("cd_email") or row.get("nv_email") or "",
             "so_dien_thoai": row.get("cd_sdt") or row.get("nv_sdt") or "",
             "so_cccd": row.get("cd_cccd") or row.get("nv_cccd") or "",
+            **({"anh_dai_dien": row.get("anh_dai_dien")} if vai_tro == Roles.CU_DAN.value else {}),
             "dia_chi": row.get("dia_chi") or "",
         }
+        if vai_tro in (Roles.NHAN_VIEN.value, Roles.QUAN_LY.value):
+            identity["anh_dai_dien"] = row.get("nv_anh_dai_dien")
+            identity["dia_chi"] = row.get("nv_dia_chi") or ""
+        return identity
 
     def login(self, session, ten_dang_nhap, mat_khau) -> Dict[str, Any]:
         """Xác thực tài khoản 4 vai trò, kiểm tra trạng thái khóa và bind vào SessionManager."""
         if not ten_dang_nhap or not mat_khau:
+            self.file_logger.log_auth(
+                ten_dang_nhap=ten_dang_nhap,
+                ket_qua=AuthResults.THAT_BAI,
+                ip_address=session.ip_address,
+                ly_do="Thiếu tên đăng nhập hoặc mật khẩu",
+            )
             raise BusinessError("Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.")
 
         db = self._db()
@@ -138,16 +153,27 @@ class AuthHRModel:
                    cd.so_cccd AS cd_cccd,
                    cd.so_dien_thoai AS cd_sdt,
                    cd.email AS cd_email,
-                   cd.dia_chi,
+                   cd.dia_chi, cd.anh_dai_dien,
                    nv.ma_nhan_vien,
                    nv.ma_nhan_vien_code,
                    nv.ho_ten AS nv_ho_ten,
                    nv.so_cccd AS nv_cccd,
                    nv.so_dien_thoai AS nv_sdt,
                    nv.email AS nv_email,
-                   nv.chuc_vu
+                   nv.anh_dai_dien AS nv_anh_dai_dien,
+                   nv.dia_chi AS nv_dia_chi,
+                   nv.chuc_vu,
+                   ch.so_cho_oto_mac_dinh,
+                   ch.so_cho_oto_mua_them,
+                   CASE WHEN tk.vai_tro IN ('nhan_vien', 'cu_dan') THEN (
+                       SELECT COUNT(*)
+                       FROM nguoi_nhan_thong_bao nn
+                       WHERE nn.ma_tai_khoan_nhan = tk.ma_tai_khoan
+                           AND nn.da_doc = FALSE
+                   ) ELSE 0 END AS unread_notifications
             FROM tai_khoan tk
             LEFT JOIN cu_dan cd ON cd.ma_tai_khoan = tk.ma_tai_khoan
+            LEFT JOIN can_ho ch ON ch.ma_can_ho = cd.ma_can_ho
             LEFT JOIN nhan_vien nv ON nv.ma_tai_khoan = tk.ma_tai_khoan
             WHERE tk.ten_dang_nhap = %s
             """,
@@ -185,8 +211,34 @@ class AuthHRModel:
             )
             raise BusinessError(f"Tài khoản đang bị tạm khóa: {reason}")
 
+        shift = None
+        if row.get("vai_tro") == Roles.NHAN_VIEN.value:
+            from modules.auth_infra_billing.database.staff_schedule import start_shift, work_now
+
+            staff_id = row.get("ma_nhan_vien")
+            begin = self._staff_shift_starter or start_shift
+            shift = begin(db, staff_id, work_now()) if staff_id is not None else None
+            if not shift or shift.get("trang_thai_ca") == "da_dong":
+                reason = "Ca đã chốt. Vui lòng đăng nhập vào ca tiếp theo." if shift else (
+                    "Tài khoản nhân viên chỉ được đăng nhập trong ca đã xếp."
+                )
+                self.file_logger.log_auth(
+                    ten_dang_nhap=ten_dang_nhap,
+                    ket_qua=AuthResults.THAT_BAI,
+                    ma_tai_khoan=row.get("ma_tai_khoan"),
+                    vai_tro=row.get("vai_tro"),
+                    ip_address=session.ip_address,
+                    ly_do=reason,
+                )
+                raise BusinessError(reason)
+
         user_info = self._build_public_user(row)
-        self.session_manager.bind_authenticated_user(session.session_id, user_info)
+        if user_info["ma_can_ho"]:
+            user_info["so_cho_oto_mac_dinh"] = row.get("so_cho_oto_mac_dinh")
+            user_info["so_cho_oto_mua_them"] = row.get("so_cho_oto_mua_them")
+        self.session_manager.bind_authenticated_user(
+            session.session_id, {**user_info, "ma_lich_ca": shift["ma_lich_ca"] if shift else None},
+        )
         self.file_logger.log_auth(
             ten_dang_nhap=ten_dang_nhap,
             ket_qua=AuthResults.THANH_CONG,
@@ -194,18 +246,21 @@ class AuthHRModel:
             vai_tro=user_info["vai_tro"],
             ip_address=session.ip_address,
             ly_do="Đăng nhập thành công",
+            ho_ten=user_info["ho_ten"],
         )
         return {
             "session_id": session.session_id,
             "vai_tro": user_info["vai_tro"],
             "user": user_info,
+            "unread_notifications": int(row.get("unread_notifications") or 0),
         }
 
     def logout(self, session) -> Dict[str, Any]:
-        """1.2.5 / 2.1.5 / 3.1.5 / 4.1.8: Đăng xuất phiên hiện tại, giữ kết nối TCP."""
+        """Đăng xuất phiên hiện tại để Server đóng kết nối sau khi gửi phản hồi."""
         ten_dang_nhap = session.ten_dang_nhap or ""
         ma_tai_khoan = session.ma_tai_khoan
         vai_tro = session.vai_tro
+        ho_ten = session.ho_ten
         self.session_manager.clear_authenticated_user(session.session_id)
         if ten_dang_nhap:
             self.file_logger.log_auth(
@@ -215,6 +270,8 @@ class AuthHRModel:
                 vai_tro=vai_tro,
                 ip_address=session.ip_address,
                 ly_do="Đăng xuất",
+                ho_ten=ho_ten,
+                loai_thao_tac="DANG_XUAT",
             )
         return {"logged_out": True}
 
@@ -365,7 +422,7 @@ class AuthHRModel:
                    cd.so_cccd AS cd_cccd,
                    cd.so_dien_thoai AS cd_sdt,
                    cd.email AS cd_email,
-                   cd.dia_chi,
+                   cd.dia_chi, cd.anh_dai_dien,
                    ch.toa_nha,
                    ch.so_tang,
                    ch.so_cho_oto_mac_dinh,
@@ -376,6 +433,8 @@ class AuthHRModel:
                    nv.so_cccd AS nv_cccd,
                    nv.so_dien_thoai AS nv_sdt,
                    nv.email AS nv_email,
+                   nv.anh_dai_dien AS nv_anh_dai_dien,
+                   nv.dia_chi AS nv_dia_chi,
                    nv.chuc_vu
             FROM tai_khoan tk
             LEFT JOIN cu_dan cd ON cd.ma_tai_khoan = tk.ma_tai_khoan
@@ -431,7 +490,7 @@ class AuthHRModel:
         return {"profile": profile}
 
     def update_profile(
-        self, session, raw_ho_ten, raw_so_cccd, raw_so_dien_thoai, raw_email, raw_dia_chi
+        self, session, raw_ho_ten, raw_so_cccd, raw_so_dien_thoai, raw_email, raw_dia_chi, avatar=None
     ) -> Dict[str, Any]:
         """1.2.4 / 2.1.4 / 3.1.4: Cập nhật hồ sơ cá nhân (chặn Admin 4.1.7 chỉ xem)."""
         if session.ma_tai_khoan is None:
@@ -462,6 +521,9 @@ class AuthHRModel:
         if not validate_email(email):
             raise BusinessError("Địa chỉ email không hợp lệ.")
 
+        if len(dia_chi) > 255:
+            raise BusinessError("Địa chỉ không được vượt quá 255 ký tự.")
+
         self._check_unique_contact(
             db,
             so_cccd=so_cccd,
@@ -469,28 +531,34 @@ class AuthHRModel:
             exclude_tai_khoan=int(session.ma_tai_khoan),
         )
 
-        if session.vai_tro == Roles.CU_DAN.value:
-            db.execute(
-                """
-                UPDATE cu_dan
-                SET ho_ten = %s, so_cccd = %s, so_dien_thoai = %s, email = %s, dia_chi = %s
-                WHERE ma_tai_khoan = %s
-                """,
-                (ho_ten, so_cccd, so_dien_thoai, email, dia_chi or None, int(session.ma_tai_khoan)),
-            )
-        else:
-            db.execute(
-                """
-                UPDATE nhan_vien
-                SET ho_ten = %s, so_cccd = %s, so_dien_thoai = %s, email = %s
-                WHERE ma_tai_khoan = %s
-                """,
-                (ho_ten, so_cccd, so_dien_thoai, email, int(session.ma_tai_khoan)),
-            )
+        if avatar is not None:
+            import base64
+            if not isinstance(avatar, str) or len(avatar) > 350_000:
+                raise BusinessError("Ảnh đại diện quá lớn.")
+            try:
+                data = base64.b64decode(avatar, validate=True)
+            except ValueError as exc:
+                raise BusinessError("Ảnh đại diện không hợp lệ.") from exc
+            if not data.startswith(bytes.fromhex("FFD8FF")):
+                raise BusinessError("Ảnh đại diện phải ở định dạng JPEG.")
 
-        session.ho_ten = ho_ten
-        updated_row = self._fetch_account_row(db, int(session.ma_tai_khoan))
+        account_id = int(session.ma_tai_khoan)
+        changes = {column: value for column, supplied, value in (
+            ("ho_ten", raw_ho_ten, ho_ten),
+            ("so_cccd", raw_so_cccd, so_cccd),
+            ("so_dien_thoai", raw_so_dien_thoai, so_dien_thoai),
+            ("email", raw_email, email),
+            ("dia_chi", raw_dia_chi, dia_chi or None),
+            ("anh_dai_dien", avatar, avatar),
+        ) if supplied is not None}
+        if changes:
+            table = "cu_dan" if session.vai_tro == Roles.CU_DAN.value else "nhan_vien"
+            assignments = ", ".join(f"{column} = %s" for column in changes)
+            db.execute(f"UPDATE {table} SET {assignments} WHERE ma_tai_khoan = %s", (*changes.values(), account_id))
+
+        updated_row = self._fetch_account_row(db, account_id)
         new_profile = self._build_public_user(updated_row or current_row)
+        self.session_manager.update_account_name(account_id, new_profile["ho_ten"])
         self.file_logger.log_audit(
             ma_tai_khoan=session.ma_tai_khoan,
             ten_dang_nhap=session.ten_dang_nhap or "",
@@ -530,6 +598,8 @@ class AuthHRModel:
             raise BusinessError("Địa chỉ email không hợp lệ.")
         if len(mat_khau) < 6:
             raise BusinessError("Mật khẩu ban đầu phải có ít nhất 6 ký tự.")
+        if len(dia_chi) > 255:
+            raise BusinessError("Địa chỉ không được vượt quá 255 ký tự.")
 
         ma_can_ho, toa_nha, so_tang = parse_apartment_code(
             raw_can_ho,
@@ -566,6 +636,8 @@ class AuthHRModel:
                     (ma_can_ho, toa_nha, so_tang),
                 )
                 auto_created_apartment = True
+            else:
+                toa_nha, so_tang = existing_apt["toa_nha"], existing_apt["so_tang"]
 
             tk_row = tx.execute_returning(
                 """
@@ -687,7 +759,7 @@ class AuthHRModel:
             row = db.fetch_one(
                 """
                 SELECT cd.ma_cu_dan, cd.ma_tai_khoan, cd.ma_can_ho, cd.ho_ten,
-                       cd.so_cccd, cd.so_dien_thoai, cd.email, cd.dia_chi,
+                       cd.so_cccd, cd.so_dien_thoai, cd.email, cd.dia_chi, cd.anh_dai_dien,
                        tk.ten_dang_nhap, tk.vai_tro, tk.trang_thai, tk.ly_do_khoa, tk.ngay_tao,
                        ch.toa_nha, ch.so_tang, ch.so_cho_oto_mac_dinh, ch.so_cho_oto_mua_them, ch.trang_thai_can_ho
                 FROM cu_dan cd
@@ -701,7 +773,7 @@ class AuthHRModel:
             row = db.fetch_one(
                 """
                 SELECT cd.ma_cu_dan, cd.ma_tai_khoan, cd.ma_can_ho, cd.ho_ten,
-                       cd.so_cccd, cd.so_dien_thoai, cd.email, cd.dia_chi,
+                       cd.so_cccd, cd.so_dien_thoai, cd.email, cd.dia_chi, cd.anh_dai_dien,
                        tk.ten_dang_nhap, tk.vai_tro, tk.trang_thai, tk.ly_do_khoa, tk.ngay_tao,
                        ch.toa_nha, ch.so_tang, ch.so_cho_oto_mac_dinh, ch.so_cho_oto_mua_them, ch.trang_thai_can_ho
                 FROM cu_dan cd
@@ -911,7 +983,7 @@ class AuthHRModel:
             }
         }
 
-    def list_staff(self, keyword, ma_nhan_vien_code, chuc_vu, trang_thai) -> Dict[str, Any]:
+    def list_staff(self, keyword, ma_nhan_vien_code, chuc_vu, trang_thai, *, exclude_account=None) -> Dict[str, Any]:
         """1.3.7: Xem danh sách nhân viên lọc theo từ khóa, mã NV, chức vụ, trạng thái."""
 
         conditions = ["1=1"]
@@ -932,6 +1004,9 @@ class AuthHRModel:
         if trang_thai:
             conditions.append("tk.trang_thai = %s")
             params.append(trang_thai)
+        if exclude_account is not None:
+            conditions.append("nv.ma_tai_khoan <> %s")
+            params.append(exclude_account)
 
         where_sql = " AND ".join(conditions)
         rows = self._db().fetch_all(
@@ -958,25 +1033,36 @@ class AuthHRModel:
         )
         return {"total": len(rows), "items": rows}
 
-    def update_staff(self, session, payload, ma_nhan_vien) -> Dict[str, Any]:
-        """1.3.8: Sửa hồ sơ nhân viên và đồng bộ vai trò nếu đổi chức vụ."""
+    @staticmethod
+    def _staff_profile(db, ma_nhan_vien) -> Dict[str, Any]:
         if ma_nhan_vien is None:
-            raise BusinessError("Thiếu `ma_nhan_vien` để cập nhật hồ sơ.")
-
-        db = self._db()
-        old_row = db.fetch_one(
+            raise BusinessError("Thiếu mã nhân viên.")
+        try:
+            staff_id = int(ma_nhan_vien)
+        except (TypeError, ValueError) as exc:
+            raise BusinessError("Mã nhân viên phải là số nguyên.") from exc
+        row = db.fetch_one(
             """
             SELECT nv.ma_nhan_vien, nv.ma_tai_khoan, nv.ma_nhan_vien_code, nv.ho_ten,
-                   nv.so_cccd, nv.so_dien_thoai, nv.email, nv.chuc_vu,
-                   tk.ten_dang_nhap, tk.vai_tro, tk.trang_thai
+                   nv.so_cccd, nv.so_dien_thoai, nv.email, nv.chuc_vu, nv.dia_chi, nv.anh_dai_dien,
+                   tk.ten_dang_nhap, tk.vai_tro, tk.trang_thai, tk.ly_do_khoa
             FROM nhan_vien nv
             JOIN tai_khoan tk ON tk.ma_tai_khoan = nv.ma_tai_khoan
             WHERE nv.ma_nhan_vien = %s
             """,
-            (int(ma_nhan_vien),),
+            (staff_id,),
         )
-        if not old_row:
-            raise BusinessError(f"Không tìm thấy nhân viên mã {ma_nhan_vien}.")
+        if not row:
+            raise BusinessError(f"Không tìm thấy nhân viên mã {staff_id}.")
+        return row
+
+    def get_staff(self, ma_nhan_vien) -> Dict[str, Any]:
+        return {"staff": self._staff_profile(self._db(), ma_nhan_vien)}
+
+    def update_staff(self, session, payload, ma_nhan_vien) -> Dict[str, Any]:
+        """1.3.8: Sửa hồ sơ nhân viên và đồng bộ vai trò nếu đổi chức vụ."""
+        db = self._db()
+        old_row = self._staff_profile(db, ma_nhan_vien)
 
         ho_ten = str(payload.get("ho_ten") if payload.get("ho_ten") is not None else old_row["ho_ten"]).strip()
         so_cccd = str(payload.get("so_cccd") if payload.get("so_cccd") is not None else old_row["so_cccd"]).strip()

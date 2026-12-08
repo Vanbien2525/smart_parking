@@ -1,0 +1,141 @@
+QLabel, QLineEdit, QPushButton, QToolButton, QComboBox, QTabBar,
+QAbstractItemView, QHeaderView, QCalendarWidget, QDateEdit, QTimeEdit, QSpinBox, QMenu {
+    font-family: "Times New Roman";
+    font-size: 15px;
+    color: #24392F;
+}
+
+QTabWidget#PersonnelTabs::pane {
+    background-color: transparent;
+    border: none;
+    padding: 0;
+}
+
+QTabWidget#PersonnelTabs QTabBar::tab {
+    background-color: #F5F4F0;
+    color: #354C40;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    margin-right: 6px;
+    padding: 8px 13px;
+    font-weight: 700;
+}
+
+QTabWidget#PersonnelTabs QTabBar::tab:hover {
+    background-color: #E8EDE8;
+}
+
+QTabWidget#PersonnelTabs QTabBar::tab:selected {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+    border-bottom: 2px solid #D9B061;
+}
+
+QFrame#SectionCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 19px;
+    font-weight: 700;
+}
+
+QLabel#PersonnelAvatar {
+    background-color: #E8EDE8;
+    color: #465E52;
+    border: 1px solid #BECFC6;
+    border-radius: 12px;
+}
+
+QDialog {
+    background-color: #F5F4F0;
+}
+
+QTableWidget {
+    background-color: transparent;
+    border-color: #BECFC6;
+}
+
+QTableWidget::item {
+    padding: 4px 8px;
+}
+
+QComboBox, QDateEdit, QTimeEdit, QPushButton[variant="default"] {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    color: #24392F;
+}
+
+QComboBox:focus, QDateEdit:focus, QTimeEdit:focus, QPushButton[variant="default"]:hover {
+    border-color: #1F6F54;
+}
+
+QComboBox::drop-down, QDateEdit::drop-down {
+    width: 20px;
+    border: none;
+}
+
+QComboBox::down-arrow, QDateEdit::down-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+    width: 12px;
+    height: 12px;
+}
+
+QComboBox QLineEdit {
+    background-color: transparent;
+    border: none;
+    padding: 0;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #FCFBF8;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QPushButton[variant="danger"] {
+    background-color: #D9B061;
+    border-color: #B58C45;
+    color: #302517;
+}
+
+QPushButton[variant="danger"]:hover {
+    background-color: #E4BF76;
+}
+
+QPushButton[variant="success"] {
+    background-color: #1F6F54;
+    border-color: #1F6F54;
+    color: #F5F4F0;
+}
+
+QPushButton[variant="success"]:hover {
+    background-color: #185E46;
+}
+
+QPushButton[variant="danger"]:disabled, QPushButton[variant="success"]:disabled,
+QPushButton[variant="default"]:disabled {
+    background-color: #EAEBE5;
+    color: #58685E;
+    border-color: #CDD6CB;
+}
+
+QDialog#PersonnelSchedule QCalendarWidget {
+    min-height: 216px;
+    selection-background-color: #1F6F54;
+    selection-color: #F5F4F0;
+}
+
+QDialog#PersonnelSchedule QCalendarWidget QTableView {
+    background-color: #FCFBF8;
+    gridline-color: #D0DCD4;
+}
+
+QDialog#PersonnelSchedule QCalendarWidget QTableView::item:selected {
+    background-color: #1F6F54;
+    color: #F5F4F0;
+}

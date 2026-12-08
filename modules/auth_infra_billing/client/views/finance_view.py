@@ -1,79 +1,46 @@
-"""Giao diện Quản lý Theo dõi Thu phí 1.7.1–1.7.4 (hỗ trợ read_only cho Admin 4.7)."""
+"""Theo dõi thanh toán của quản lý và giao diện chỉ đọc của admin."""
 
-from modules.auth_infra_billing.client.controllers.finance import FinanceController
-from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QDate, QDateTime, QLocale, QSignalBlocker, QSize, Qt
 from PySide6.QtWidgets import (
+    QCalendarWidget,
     QComboBox,
-    QDialog,
-    QFormLayout,
+    QDateEdit,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QTabWidget,
-    QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from modules.core_network.client.network.socket_client import SocketClient
-from modules.monitoring_notify_stats.client.theme.components import ReadOnlyBanner, SectionCard, StatCard, StatusBadge, set_button_variant, style_table
-from modules.monitoring_notify_stats.client.theme.tokens import Colors, Fonts
+from modules.auth_infra_billing.client.controllers.finance import FinanceController
+from modules.auth_infra_billing.client.views.bills_payment_view import (
+    BILL_STATUS, InvoiceDetailDialog, _PAYMENT_METHODS, _fmt_vnd, _transaction_label, _transaction_time,
+)
+from modules.monitoring_notify_stats.client.theme.components import FittedTable, SectionCard, StatCard, StatusBadge, set_button_variant
+from modules.monitoring_notify_stats.client.theme.resident_media import invoice_icon, search_icon
+from modules.monitoring_notify_stats.client.theme.role_shell import ArrivalBackdrop, apply_resident_emerald_stylesheet
+from modules.monitoring_notify_stats.client.theme.tokens import Colors
 
 
-def _fmt_vnd(val: Any) -> str:
-    try:
-        return f"{int(round(float(val or 0))):,} đ".replace(",", ".")
-    except (TypeError, ValueError):
-        return "0 đ"
-
-
-class TransactionDetailDialog(QDialog):
-    """Hộp thoại 1.7.4: Xem chi tiết giao dịch thanh toán, hóa đơn, căn hộ & bảng giá."""
-
-    def __init__(self, data: Dict[str, Any], parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        tx = data.get("transaction") or {}
-        rates = data.get("applied_rates") or {}
-        self.setWindowTitle(f"Chi tiết Giao dịch #{tx.get('ma_giao_dich', '')} (1.7.4)")
-        self.setMinimumWidth(480)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
-        root.setSpacing(12)
-
-        card = SectionCard(
-            title=f"Giao dịch #{tx.get('ma_giao_dich', '-')}",
-            subtitle=f"Căn hộ {tx.get('ma_can_ho', '-')} · Kỳ thu {tx.get('ky_thu_thang_nam', '-')}",
-        )
-        form = QFormLayout()
-        for label, val in (
-            ("Mã hóa đơn:", tx.get("ma_hoa_don")),
-            ("Hình thức:", tx.get("hinh_thuc_thanh_toan")),
-            ("Số tiền thanh toán:", _fmt_vnd(tx.get("so_tien_thanh_toan"))),
-            ("Trạng thái giao dịch:", tx.get("trang_thai_giao_dich")),
-            ("Mã biên lai:", tx.get("ma_bien_lai") or "-"),
-            ("Nhân viên thu:", tx.get("ten_nhan_vien_thu") or "Hệ thống QR Tự động"),
-            ("Thời gian giao dịch:", tx.get("thoi_gian_giao_dich")),
-            ("Chi tiết căn hộ:", f"Ô tô mặc định: {tx.get('so_cho_oto_mac_dinh', 0)} · Mua thêm: {tx.get('so_cho_oto_mua_them', 0)} · Xe máy: {tx.get('so_luong_xe_may', 0)}"),
-            ("Đơn giá áp dụng:", f"Ô tô MĐ: {_fmt_vnd(rates.get('cho_oto_mac_dinh'))} | Mua thêm: {_fmt_vnd(rates.get('cho_oto_mua_them'))} | Xe máy: {_fmt_vnd(rates.get('xe_may_cu_dan'))}"),
-        ):
-            form.addRow(label, QLabel(str(val if val is not None else "-")))
-        card.body_layout.addLayout(form)
-        root.addWidget(card)
-
-        btn_close = QPushButton("Đóng")
-        set_button_variant(btn_close, "default", "sm")
-        btn_close.clicked.connect(self.accept)
-        root.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+_RECEIVABLE_VARIANTS = {"chua_thanh_toan": "warning", "qua_han": "danger", "da_thanh_toan": "success"}
+_FINANCE_THEME = Path(__file__).resolve().parents[1] / "assets" / "manager-finance.qss"
+_FINANCE_STATUS_STYLES = {
+    "neutral": {"bg": "#F0F3EF", "border": "#D0DCD4", "text": "#465E52"},
+    "warning": {"bg": "#F3E7CB", "border": "#D9B061", "text": "#694515"},
+    "success": {"bg": "#D8E4DF", "border": "#A8BFB2", "text": "#1F6F54"},
+    "danger": {"bg": "#F4D8D4", "border": "#DDA49C", "text": "#842F2B"},
+}
 
 
 class FinanceView(QWidget):
-    """Màn hình 1.7 Quản lý Theo dõi Thu phí, hỗ trợ read_only=True cho Admin."""
+    """Hóa đơn phải thu, giao dịch đã thu và biên lai theo kỳ."""
 
     def __init__(
         self,
@@ -84,167 +51,193 @@ class FinanceView(QWidget):
         super().__init__(parent)
         self.controller = FinanceController(self, socket_client)
         self.read_only = read_only
+        self.setObjectName("ManagerFinance")
+        self.setProperty("managerFinance", True)
+        self._backdrop = ArrivalBackdrop()
+        apply_resident_emerald_stylesheet(self, _FINANCE_THEME)
         self._receivables: List[Dict[str, Any]] = []
-        self._collected: List[Dict[str, Any]] = []
+        if self.read_only:
+            self._collected: List[Dict[str, Any]] = []
+        self.invoice_detail: Optional[InvoiceDetailDialog] = None
         self._build_ui()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._backdrop is not None:
+            self._backdrop.paint(self)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
-        root.setSpacing(14)
+        root.setContentsMargins(*(0, 12, 0, 0) if self.read_only else (20, 16, 20, 16))
+        root.setSpacing(10)
 
-        if self.read_only:
-            root.addWidget(ReadOnlyBanner(self))
-
-        header = QHBoxLayout()
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        lbl_title = QLabel("Theo dõi Thu phí & Công nợ Hóa đơn tháng (1.7)")
-        lbl_title.setStyleSheet(
-            f"font-family: {Fonts.HEADING_FAMILY}; font-size: 21px; font-weight: 700; color: {Colors.TEXT_PRIMARY};"
-        )
-        lbl_sub = QLabel("Phát hành hóa đơn định kỳ, theo dõi phải thu, đã thu và xác nhận thu tiền mặt")
-        lbl_sub.setStyleSheet(f"font-size: 12.5px; color: {Colors.TEXT_MUTED};")
-        title_col.addWidget(lbl_title)
-        title_col.addWidget(lbl_sub)
-        header.addLayout(title_col, 1)
-
-        self.txt_period = QLineEdit(datetime.now().strftime("%m/%Y"))
-        self.txt_period.setFixedWidth(96)
-        self.txt_period.setPlaceholderText("MM/YYYY")
-
-        self.btn_refresh = QPushButton("Làm mới số liệu")
-        set_button_variant(self.btn_refresh, "default", "sm")
-        self.btn_refresh.clicked.connect(self.refresh_data)
-
-        self.btn_generate = self._mark_mutation(QPushButton("Phát hành hóa đơn kỳ"))
-        set_button_variant(self.btn_generate, "primary", "sm")
-        self.btn_generate.clicked.connect(self.controller._generate_invoices)
-
-        header.addWidget(QLabel("Kỳ thu:"))
-        header.addWidget(self.txt_period)
-        header.addWidget(self.btn_refresh)
-        header.addWidget(self.btn_generate)
-        root.addLayout(header)
+        today = self._today()
+        first = QDate(today.year(), today.month(), 1)
+        toolbar = SectionCard(parent=self)
+        toolbar.setStyleSheet("")
+        filters = QHBoxLayout()
+        self.dt_receivable_from = self._date_edit(first, toolbar)
+        self.dt_receivable_to = self._date_edit(first.addDays(first.daysInMonth() - 1), toolbar)
+        for label, edit in (("Từ", self.dt_receivable_from), ("Đến", self.dt_receivable_to)):
+            edit.setAccessibleName(f"{label} ngày")
+            edit.dateChanged.connect(lambda _date, control=edit: self._range_changed(control))
+            filters.addWidget(QLabel(label))
+            filters.addWidget(edit)
+        self.btn_today = set_button_variant(QPushButton("Hôm nay"), "default", "sm")
+        self.btn_today.setObjectName("FinanceToday")
+        self.btn_today.setCheckable(True)
+        self.btn_today.clicked.connect(self._show_today)
+        filters.addWidget(self.btn_today)
+        filters.addStretch()
+        if not self.read_only:
+            self.btn_export = set_button_variant(QPushButton("Xuất hóa đơn"), "primary", "sm")
+            self.btn_export.setProperty("is_mutation", True)
+            self.btn_export.setToolTip("Xuất PDF các hóa đơn đã thanh toán trong phạm vi lọc")
+            self.btn_export.setObjectName("FinanceExport")
+            self.btn_export.setIcon(invoice_icon())
+            self.btn_export.setIconSize(QSize(18, 18))
+            self.btn_export.clicked.connect(self.controller.export_invoices)
+            filters.addWidget(self.btn_export)
+        toolbar.body_layout.addLayout(filters)
+        root.addWidget(toolbar)
 
         # 3 thẻ KPI tổng hợp 1.7.3
         kpi_row = QHBoxLayout()
-        kpi_row.setSpacing(14)
-        self.card_total_due = StatCard("Tổng phải thu (1.7.3)", "0 đ", "0 hóa đơn", accent_color=Colors.ROYAL_BLUE)
-        self.card_total_paid = StatCard("Tổng đã thu (1.7.3)", "0 đ", "0 đã thanh toán", accent_color=Colors.SUCCESS)
-        self.card_total_debt = StatCard("Tổng còn nợ (1.7.3)", "0 đ", "0 chưa thanh toán", accent_color=Colors.ERROR)
-        kpi_row.addWidget(self.card_total_due, 1)
-        kpi_row.addWidget(self.card_total_paid, 1)
-        kpi_row.addWidget(self.card_total_debt, 1)
+        kpi_row.setSpacing(10)
+        self.card_total_due = StatCard("Tổng phải thu", "0 đ", "0 hóa đơn", accent_color=Colors.ROYAL_BLUE)
+        self.card_total_paid = StatCard("Tổng đã thu", "0 đ", "0 đã thanh toán", accent_color=Colors.SUCCESS)
+        self.card_total_debt = StatCard("Tổng chưa thanh toán", "0 đ", "0 chưa thanh toán", accent_color=Colors.ERROR)
+        for card, kind in ((self.card_total_due, "due"), (self.card_total_paid, "paid"), (self.card_total_debt, "debt")):
+            card.setStyleSheet("")
+            card.setProperty("financeStat", kind)
+            for label, name in ((card.lbl_title, "FinanceStatTitle"), (card.lbl_value, "FinanceStatValue"),
+                                (card.lbl_sub, "FinanceStatCaption")):
+                label.setStyleSheet("")
+                label.setObjectName(name)
+            card.lbl_title.setWordWrap(True)
+            card.lbl_sub.setWordWrap(True)
+            kpi_row.addWidget(card, 1)
         root.addLayout(kpi_row)
 
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_receivables_tab(), "1.7.1 Khoản phải thu")
-        self.tabs.addTab(self._build_collected_tab(), "1.7.2 Khoản đã thu & Biên lai")
-        root.addWidget(self.tabs, 1)
-
-    def _mark_mutation(self, btn: QPushButton) -> QPushButton:
-        btn.setProperty("is_mutation", True)
+        receivables = self._build_receivables()
         if self.read_only:
-            btn.setEnabled(False)
-            btn.setVisible(False)
-        return btn
+            self.tabs = QTabWidget()
+            self.tabs.addTab(receivables, "Khoản phải thu")
+            self.tabs.addTab(self._build_collected_tab(), "Đã thanh toán && Biên lai")
+            root.addWidget(self.tabs, 1)
+        else:
+            root.addWidget(receivables, 1)
 
-    def _build_receivables_tab(self) -> QWidget:
-        host = QWidget()
-        lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 10, 0, 0)
-        card = SectionCard(
-            title="Danh sách Hóa đơn Phải thu theo kỳ (1.7.1)",
-            subtitle="Theo dõi căn hộ chưa thanh toán, quá hạn và xác nhận thu tiền mặt tại phòng bảo vệ",
-        )
+    @staticmethod
+    def _today() -> QDate:
+        return QDateTime.currentDateTimeUtc().toOffsetFromUtc(7 * 60 * 60).date()
+
+    @staticmethod
+    def _date_edit(date: QDate, parent: QWidget) -> QDateEdit:
+        field = QDateEdit(date, parent)
+        field.setDisplayFormat("dd-MM-yyyy")
+        field.setCalendarPopup(True)
+        field.setKeyboardTracking(False)
+        field.lineEdit().setStyleSheet("padding: 0; border: none; min-height: 0; background: transparent;")
+        field.setToolTip("Khoản chưa thu đã lập đến ngày cuối. Khoản đã thu lọc theo ngày thanh toán.")
+        calendar = field.calendarWidget()
+        calendar.setLocale(QLocale("vi_VN"))
+        calendar.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+        calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        calendar.setStyleSheet("QAbstractItemView::item { padding: 0; border: none; }")
+        calendar.setMinimumHeight(36 + 7 * (calendar.fontMetrics().height() + 8))
+        return field
+
+    def invoice_filters(self) -> Dict[str, str]:
+        return {"tu_ngay": self.dt_receivable_from.date().toString("yyyy-MM-dd"),
+                "den_ngay": self.dt_receivable_to.date().toString("yyyy-MM-dd")}
+
+    def _set_dates(self, first: QDate, last: QDate) -> None:
+        with QSignalBlocker(self.dt_receivable_from), QSignalBlocker(self.dt_receivable_to):
+            self.dt_receivable_from.setDate(first)
+            self.dt_receivable_to.setDate(last)
+
+    def _range_changed(self, control: QDateEdit) -> None:
+        if self.dt_receivable_from.date() > self.dt_receivable_to.date():
+            self._set_dates(control.date(), control.date())
+        self.btn_today.setChecked(False)
+        self.refresh_data()
+
+    def _show_today(self) -> None:
+        today = self._today()
+        self.btn_today.setChecked(True)
+        self._set_dates(today, today)
+        with QSignalBlocker(self.cbo_recv_status):
+            self.cbo_recv_status.setCurrentIndex(0)
+        self.refresh_data()
+
+    def _build_receivables(self) -> QWidget:
+        card = SectionCard()
+        card.setStyleSheet("")
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.txt_recv_kw = QLineEdit()
         self.txt_recv_kw.setPlaceholderText("Tìm theo mã căn hộ / mã hóa đơn...")
+        self.txt_recv_kw.setAccessibleName("Tìm hóa đơn phải thu")
+        search = self.txt_recv_kw.addAction(search_icon(), QLineEdit.ActionPosition.LeadingPosition)
+        search.setText("Tìm hóa đơn phải thu")
+        search.triggered.connect(self.controller.refresh_receivables)
+        self.txt_recv_kw.returnPressed.connect(self.controller.refresh_receivables)
         self.cbo_recv_status = QComboBox()
+        self.cbo_recv_status.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.cbo_recv_status.addItem("Tất cả trạng thái", "")
-        self.cbo_recv_status.addItem("Chưa thanh toán", "chua_thanh_toan")
-        self.cbo_recv_status.addItem("Quá hạn", "qua_han")
-        self.cbo_recv_status.addItem("Đã thanh toán", "da_thanh_toan")
+        for status in _RECEIVABLE_VARIANTS:
+            self.cbo_recv_status.addItem(BILL_STATUS[status], status)
 
-        btn_filter = QPushButton("Lọc danh sách")
-        set_button_variant(btn_filter, "default", "sm")
-        btn_filter.clicked.connect(self.controller.refresh_receivables)
-
-        btn_det = QPushButton("Xem chi tiết HĐ")
-        set_button_variant(btn_det, "teal", "sm")
-        btn_det.clicked.connect(self.controller._open_invoice_detail)
-
-        self.btn_confirm_cash = self._mark_mutation(QPushButton("Xác nhận thu tiền mặt"))
-        set_button_variant(self.btn_confirm_cash, "success", "sm")
-        self.btn_confirm_cash.clicked.connect(self.controller._confirm_cash_payment)
-
-        bar.addWidget(self.txt_recv_kw, 2)
-        bar.addWidget(self.cbo_recv_status, 1)
-        bar.addWidget(btn_filter)
-        bar.addWidget(btn_det)
-        bar.addWidget(self.btn_confirm_cash)
+        self.cbo_recv_status.currentIndexChanged.connect(self.controller.refresh_receivables)
+        bar.addWidget(self.txt_recv_kw, 1)
+        bar.addWidget(self.cbo_recv_status)
         card.body_layout.addLayout(bar)
 
-        self.tbl_receivables = QTableWidget(0, 8)
-        self.tbl_receivables.setHorizontalHeaderLabels(
-            ["Mã HĐ", "Căn hộ", "Kỳ thu", "Ô tô MĐ", "Ô tô thêm", "Xe máy", "Tổng tiền", "Trạng thái"]
+        self.tbl_receivables = FittedTable(
+            ["Mã hóa đơn", "Căn hộ", "Kỳ thu", "Ô tô mặc định", "Ô tô mua thêm", "Xe máy", "Tổng tiền", "Trạng thái"]
         )
-        style_table(self.tbl_receivables)
+        for column in range(self.tbl_receivables.columnCount()):
+            alignment = (Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                         if column == 6 else Qt.AlignmentFlag.AlignCenter)
+            self.tbl_receivables.horizontalHeaderItem(column).setTextAlignment(alignment)
+        self.tbl_receivables.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tbl_receivables.cellClicked.connect(lambda row, _column: self.controller._open_invoice_detail(row))
+        self.tbl_receivables.itemActivated.connect(lambda item: self.controller._open_invoice_detail(item.row()))
         card.body_layout.addWidget(self.tbl_receivables, 1)
-        lay.addWidget(card, 1)
-        return host
+        return card
 
     def _build_collected_tab(self) -> QWidget:
-        host = QWidget()
-        lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 10, 0, 0)
-        card = SectionCard(
-            title="Danh sách Khoản đã thu thành công (1.7.2)",
-            subtitle="Lọc theo hình thức QR / Tiền mặt và khoảng ngày giao dịch",
-        )
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
+        card = SectionCard()
+        card.setStyleSheet("")
+        filters = QHBoxLayout()
+        filters.setSpacing(8)
         self.cbo_method = QComboBox()
+        self.cbo_method.setAccessibleName("Hình thức thanh toán")
         self.cbo_method.addItem("Tất cả hình thức", "")
-        self.cbo_method.addItem("Chuyển khoản QR", "chuyen_khoan_qr")
+        self.cbo_method.addItem("Chuyển khoản", "chuyen_khoan_qr")
         self.cbo_method.addItem("Tiền mặt", "tien_mat")
+        self.cbo_method.currentIndexChanged.connect(self.controller.refresh_collected)
+        filters.addWidget(self.cbo_method)
+        filters.addStretch(1)
+        card.body_layout.addLayout(filters)
 
-        self.txt_from_date = QLineEdit()
-        self.txt_from_date.setPlaceholderText("Từ ngày (YYYY-MM-DD)")
-        self.txt_to_date = QLineEdit()
-        self.txt_to_date.setPlaceholderText("Đến ngày (YYYY-MM-DD)")
-
-        btn_filter = QPushButton("Lọc khoản đã thu")
-        set_button_variant(btn_filter, "default", "sm")
-        btn_filter.clicked.connect(self.controller.refresh_collected)
-
-        btn_tx_det = QPushButton("Chi tiết thanh toán (1.7.4)")
-        set_button_variant(btn_tx_det, "teal", "sm")
-        btn_tx_det.clicked.connect(self.controller._open_tx_detail)
-
-        bar.addWidget(self.cbo_method, 1)
-        bar.addWidget(self.txt_from_date, 1)
-        bar.addWidget(self.txt_to_date, 1)
-        bar.addWidget(btn_filter)
-        bar.addWidget(btn_tx_det)
-        card.body_layout.addLayout(bar)
-
-        self.tbl_collected = QTableWidget(0, 8)
-        self.tbl_collected.setHorizontalHeaderLabels(
-            ["Mã GD", "Mã HĐ", "Căn hộ", "Kỳ thu", "Hình thức", "Số tiền", "Mã biên lai", "Người thu"]
-        )
-        style_table(self.tbl_collected)
-        self.tbl_collected.cellDoubleClicked.connect(lambda _r, _c: self.controller._open_tx_detail())
+        self.tbl_collected = FittedTable([
+            "Mã giao dịch", "Mã hóa đơn", "Căn hộ", "Kỳ thu", "Hình thức",
+            "Số tiền", "Thời gian thu", "Mã biên lai", "Người thu",
+        ])
+        self.tbl_collected.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tbl_collected.cellClicked.connect(lambda row, _column: self.controller._open_tx_detail(row))
+        self.tbl_collected.itemActivated.connect(lambda item: self.controller._open_tx_detail(item.row()))
         card.body_layout.addWidget(self.tbl_collected, 1)
-        lay.addWidget(card, 1)
-        return host
+        return card
 
     def refresh_data(self) -> None:
         self.refresh_summary()
         self.refresh_receivables()
-        self.refresh_collected()
+        if self.read_only:
+            self.refresh_collected()
+        self.controller.refresh_invoice_detail()
 
     def refresh_summary(self) -> None:
         return self.controller.refresh_summary()
@@ -252,7 +245,7 @@ class FinanceView(QWidget):
     def apply_summary(self, data: Dict[str, Any]) -> None:
         self.card_total_due.set_value(
             _fmt_vnd(data.get("tong_phai_thu")),
-            f"{data.get('tong_hoa_don', 0)} hóa đơn trong kỳ",
+            f"{data.get('tong_hoa_don', 0)} hóa đơn",
         )
         self.card_total_paid.set_value(
             _fmt_vnd(data.get("tong_da_thu")),
@@ -260,7 +253,7 @@ class FinanceView(QWidget):
         )
         self.card_total_debt.set_value(
             _fmt_vnd(data.get("tong_con_no")),
-            f"{data.get('so_con_no', 0)} hóa đơn còn nợ",
+            f"{data.get('so_con_no', 0)} hóa đơn chưa thanh toán",
         )
 
     def refresh_receivables(self) -> None:
@@ -268,35 +261,50 @@ class FinanceView(QWidget):
 
     def set_receivables(self, items: List[Dict[str, Any]]) -> None:
         self._receivables = items
-        self.tbl_receivables.setRowCount(len(items))
+        table = self.tbl_receivables
+        table.setRowCount(len(items))
         for idx, r in enumerate(items):
             status = str(r.get("trang_thai_hoa_don") or "chua_thanh_toan")
-            variant = "success" if status == "da_thanh_toan" else ("danger" if status == "qua_han" else "warning")
-            self.tbl_receivables.setItem(idx, 0, QTableWidgetItem(str(r.get("ma_hoa_don") or "")))
-            self.tbl_receivables.setItem(idx, 1, QTableWidgetItem(str(r.get("ma_can_ho") or "")))
-            self.tbl_receivables.setItem(idx, 2, QTableWidgetItem(str(r.get("ky_thu_thang_nam") or "")))
-            self.tbl_receivables.setItem(idx, 3, QTableWidgetItem(str(r.get("so_cho_oto_mac_dinh") or 0)))
-            self.tbl_receivables.setItem(idx, 4, QTableWidgetItem(str(r.get("so_cho_oto_mua_them") or 0)))
-            self.tbl_receivables.setItem(idx, 5, QTableWidgetItem(str(r.get("so_luong_xe_may") or 0)))
-            self.tbl_receivables.setItem(idx, 6, QTableWidgetItem(_fmt_vnd(r.get("tong_tien_phai_thu"))))
-            self.tbl_receivables.setCellWidget(idx, 7, StatusBadge(status, variant))
+            values = (r.get("ma_hoa_don") or "", r.get("ma_can_ho") or "", r.get("ky_thu_thang_nam") or "",
+                      r.get("so_cho_oto_mac_dinh") or 0, r.get("so_cho_oto_mua_them") or 0,
+                      r.get("so_luong_xe_may") or 0, _fmt_vnd(r.get("tong_tien_phai_thu")))
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignmentFlag(table.horizontalHeaderItem(column).textAlignment()))
+                table.setItem(idx, column, item)
+
+            label = BILL_STATUS.get(status, "—")
+            badge = StatusBadge(label, _RECEIVABLE_VARIANTS.get(status, "neutral"),
+                                variants=_FINANCE_STATUS_STYLES)
+            cell = QWidget()
+            cell.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            layout = QHBoxLayout(cell)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignCenter)
+            table.setCellWidget(idx, 7, cell)
+            badge.ensurePolished()
+            item = QTableWidgetItem()
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, label)
+            item.setSizeHint(QSize(badge.sizeHint().width() + 24, 0))
+            table.setItem(idx, 7, item)
+        table.fit_columns()
 
     def refresh_collected(self) -> None:
         return self.controller.refresh_collected()
 
     def set_collected(self, items: List[Dict[str, Any]]) -> None:
         self._collected = items
-        self.tbl_collected.setRowCount(len(items))
-        for idx, t in enumerate(items):
-            self.tbl_collected.setItem(idx, 0, QTableWidgetItem(str(t.get("ma_giao_dich") or "")))
-            self.tbl_collected.setItem(idx, 1, QTableWidgetItem(str(t.get("ma_hoa_don") or "")))
-            self.tbl_collected.setItem(idx, 2, QTableWidgetItem(str(t.get("ma_can_ho") or "")))
-            self.tbl_collected.setItem(idx, 3, QTableWidgetItem(str(t.get("ky_thu_thang_nam") or "")))
-            self.tbl_collected.setItem(idx, 4, QTableWidgetItem(str(t.get("hinh_thuc_thanh_toan") or "")))
-            self.tbl_collected.setItem(idx, 5, QTableWidgetItem(_fmt_vnd(t.get("so_tien_thanh_toan"))))
-            self.tbl_collected.setItem(idx, 6, QTableWidgetItem(str(t.get("ma_bien_lai") or "-")))
-            self.tbl_collected.setItem(idx, 7, QTableWidgetItem(str(t.get("ten_nhan_vien_thu") or "QR Tự động")))
-
-
-    def _open_tx_detail(self) -> None:
-        return self.controller._open_tx_detail()
+        table = self.tbl_collected
+        table.setRowCount(len(items))
+        for index, transaction in enumerate(items):
+            fields = (
+                transaction.get("ma_giao_dich"), transaction.get("ma_hoa_don"), transaction.get("ma_can_ho"),
+                transaction.get("ky_thu_thang_nam"),
+                _transaction_label(transaction.get("hinh_thuc_thanh_toan"), _PAYMENT_METHODS),
+                _fmt_vnd(transaction.get("so_tien_thanh_toan")),
+                _transaction_time(transaction.get("thoi_gian_giao_dich")),
+                transaction.get("ma_bien_lai"), transaction.get("ten_nhan_vien_thu"),
+            )
+            for column, value in enumerate(fields):
+                table.setItem(index, column, QTableWidgetItem(str(value or "—")))
+        table.fit_columns()

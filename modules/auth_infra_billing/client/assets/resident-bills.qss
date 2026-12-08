@@ -1,0 +1,73 @@
+QDialog {
+    background-color: #F5F4F0;
+}
+
+QFrame#ResidentBillCard {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QWidget#ResidentBills > QFrame#ResidentBillCard,
+QWidget#StaffCashCollection > QFrame#ResidentBillCard {
+    background-color: rgba(252, 251, 248, 222);
+}
+
+QWidget#ResidentBills > QFrame#ResidentBillCard QTableWidget,
+QWidget#StaffCashCollection > QFrame#ResidentBillCard QTableWidget {
+    background-color: transparent;
+}
+
+QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+QComboBox, QPushButton[variant="default"] {
+    background-color: #FCFBF8;
+    color: #354C40;
+    border: 1px solid #BDCEC4;
+}
+
+QComboBox:focus, QPushButton[variant="default"]:focus {
+    border-color: #1F6F54;
+}
+
+QPushButton[variant="default"]:hover {
+    background-color: #D8E4DF;
+    border-color: #1F6F54;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #FCFBF8;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QScrollArea#FinanceInvoiceScroll {
+    background-color: transparent;
+    border: none;
+}
+
+QLabel#PaymentSummary, QLabel#PaymentCountdown, QLabel#PaymentCode {
+    font-family: "Times New Roman";
+    color: #24392F;
+}
+
+QLabel#PaymentSummary {
+    font-size: 16px;
+    font-weight: 700;
+}
+
+QLabel#PaymentCountdown {
+    font-size: 14px;
+    font-weight: 700;
+    color: #815516;
+}
+
+QLabel#PaymentCode {
+    font-size: 12px;
+    color: #465E52;
+}

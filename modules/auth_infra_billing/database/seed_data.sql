@@ -52,44 +52,31 @@ VALUES
     ('XE_MAY', 'Xe máy', 'phan_theo_khu_vuc',  'Phân theo khu vực đỗ xe máy chung cư')
 ON CONFLICT (ma_loai_xe) DO NOTHING;
 
--- 6. Khu vực bãi xe (3 khu vực)
-INSERT INTO khu_vuc (ma_khu_vuc, ten_khu_vuc, ma_loai_xe, tong_so_cho, so_xe_dang_gui, trang_thai_khu_vuc)
+-- 6. Ba hầm ô tô và ba khu xe máy
+INSERT INTO khu_vuc (ma_khu_vuc, ten_khu_vuc, ma_loai_xe, tong_so_cho)
 VALUES
-    ('KHU_A',  'Khu A - Xe máy chung cư',       'XE_MAY', 120, 0, 'hoat_dong'),
-    ('HAM_B1', 'Hầm B1 - Ô tô Cư dân',          'O_TO',   12,  0, 'hoat_dong'),
-    ('KHU_C',  'Khu C - Ô tô Vãng lai/Đầu bãi', 'O_TO',   8,   0, 'hoat_dong')
+    ('OTO_A', 'Hầm A', 'O_TO', 10),
+    ('OTO_B', 'Hầm B', 'O_TO', 10),
+    ('OTO_C', 'Hầm C', 'O_TO', 10),
+    ('KHU_A', 'Khu A', 'XE_MAY', 120),
+    ('KHU_B_XE_MAY', 'Khu B', 'XE_MAY', 120),
+    ('KHU_C_XE_MAY', 'Khu C', 'XE_MAY', 120)
 ON CONFLICT (ma_khu_vuc) DO NOTHING;
 
--- 7. 20 Vị trí đỗ mẫu (B1-01..B1-12 và C-01..C-08)
+-- 7. Mỗi hầm có 10 ô cố định
 INSERT INTO vi_tri_do (ma_vi_tri, ma_khu_vuc, ten_vi_tri, nhom_vi_tri, trang_thai_vi_tri)
-VALUES
-    ('B1-01', 'HAM_B1', 'Ô B1-01', 'vi_tri_dau_bai', 'da_phan_cho'),
-    ('B1-02', 'HAM_B1', 'Ô B1-02', 'vi_tri_dau_bai', 'trong'),
-    ('B1-03', 'HAM_B1', 'Ô B1-03', 'vi_tri_thuong',  'trong'),
-    ('B1-04', 'HAM_B1', 'Ô B1-04', 'vi_tri_thuong',  'trong'),
-    ('B1-05', 'HAM_B1', 'Ô B1-05', 'vi_tri_thuong',  'trong'),
-    ('B1-06', 'HAM_B1', 'Ô B1-06', 'vi_tri_thuong',  'trong'),
-    ('B1-07', 'HAM_B1', 'Ô B1-07', 'vi_tri_thuong',  'trong'),
-    ('B1-08', 'HAM_B1', 'Ô B1-08', 'vi_tri_thuong',  'trong'),
-    ('B1-09', 'HAM_B1', 'Ô B1-09', 'vi_tri_thuong',  'trong'),
-    ('B1-10', 'HAM_B1', 'Ô B1-10', 'vi_tri_thuong',  'trong'),
-    ('B1-11', 'HAM_B1', 'Ô B1-11', 'vi_tri_thuong',  'trong'),
-    ('B1-12', 'HAM_B1', 'Ô B1-12', 'vi_tri_thuong',  'trong'),
-    ('C-01',  'KHU_C',  'Ô C-01',  'vi_tri_vang_lai', 'trong'),
-    ('C-02',  'KHU_C',  'Ô C-02',  'vi_tri_vang_lai', 'trong'),
-    ('C-03',  'KHU_C',  'Ô C-03',  'vi_tri_vang_lai', 'trong'),
-    ('C-04',  'KHU_C',  'Ô C-04',  'vi_tri_vang_lai', 'trong'),
-    ('C-05',  'KHU_C',  'Ô C-05',  'vi_tri_vang_lai', 'trong'),
-    ('C-06',  'KHU_C',  'Ô C-06',  'vi_tri_vang_lai', 'trong'),
-    ('C-07',  'KHU_C',  'Ô C-07',  'vi_tri_vang_lai', 'trong'),
-    ('C-08',  'KHU_C',  'Ô C-08',  'vi_tri_vang_lai', 'trong')
+SELECT ham || '-' || lpad(so_o::text, 2, '0'), 'OTO_' || ham, 'Ô ' || ham || '-' || lpad(so_o::text, 2, '0'),
+       CASE WHEN ham = 'B' AND so_o IN (1, 2) THEN 'vi_tri_dau_bai' ELSE 'vi_tri_thuong' END,
+       CASE WHEN ham = 'B' AND so_o = 1 THEN 'da_phan_cho' ELSE 'trong' END
+FROM (VALUES ('A'), ('B'), ('C')) AS h(ham)
+CROSS JOIN generate_series(1, 10) AS o(so_o)
 ON CONFLICT (ma_vi_tri) DO NOTHING;
 
--- 8. Phân bổ chỗ đỗ mẫu cho căn hộ A1-01 tại B1-01
+-- 8. Phân bổ chỗ đỗ mẫu cho căn hộ A1-01 tại B-01
 INSERT INTO phan_bo_cho_do (ma_can_ho, ma_vi_tri, loai_cho_cap, trang_thai_su_dung)
-SELECT 'A1-01', 'B1-01', 'cho_mac_dinh_xe_1', 'dang_hieu_luc'
+SELECT 'A1-01', 'B-01', 'cho_mac_dinh_xe_1', 'dang_hieu_luc'
 WHERE NOT EXISTS (
-    SELECT 1 FROM phan_bo_cho_do WHERE ma_can_ho = 'A1-01' AND ma_vi_tri = 'B1-01' AND trang_thai_su_dung = 'dang_hieu_luc'
+    SELECT 1 FROM phan_bo_cho_do WHERE ma_can_ho = 'A1-01' AND ma_vi_tri = 'B-01' AND trang_thai_su_dung = 'dang_hieu_luc'
 );
 
 -- 9. Phương tiện mẫu của cư dân A1-01 (1 Ô tô + 1 Xe máy)
@@ -104,7 +91,7 @@ FROM cu_dan cd WHERE cd.ma_can_ho = 'A1-01'
 ON CONFLICT (bien_so_xe) DO NOTHING;
 
 INSERT INTO quan_ly_phuong_tien_ra_vao (ma_phuong_tien, ma_vi_tri_co_dinh, ma_khu_vuc_phan_cong, dang_trong_bai)
-SELECT pt.ma_phuong_tien, 'B1-01', 'HAM_B1', FALSE
+SELECT pt.ma_phuong_tien, 'B-01', 'OTO_B', FALSE
 FROM phuong_tien pt WHERE pt.bien_so_xe = '51H-888.99'
 ON CONFLICT (ma_phuong_tien) DO NOTHING;
 

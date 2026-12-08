@@ -1,5 +1,6 @@
 """Bộ kiểm thử tự động toàn phần cho Thành viên 2 (Hậu — feat/db-auth-infra)."""
 
+import json
 import os
 import re
 import sys
@@ -23,7 +24,7 @@ from modules.auth_infra_billing.client.views.forgot_password_dialog import Forgo
 from modules.auth_infra_billing.client.views.login_dialog import LoginDialog
 from modules.auth_infra_billing.client.views.profile_view import ProfileView
 from modules.auth_infra_billing.client.views.finance_view import FinanceView
-from modules.auth_infra_billing.client.views.hr_view import HRView
+from modules.auth_infra_billing.client.views.hr_view import CreateResidentDialog, HRView
 from modules.auth_infra_billing.client.views.infra_pricing_view import InfraPricingView
 from client.manager_window import ManagerWindow
 from modules.auth_infra_billing.client.views.bills_payment_view import BillsPaymentView, PaymentWorkflow06Dialog
@@ -203,14 +204,15 @@ class _StatefulFakeDB:
             return {**hd, "toa_nha": ch["toa_nha"], "so_tang": ch["so_tang"]}
         if "FROM giao_dich_thanh_toan gd JOIN hoa_don_thang hd" in q:
             if "WHERE gd.ma_giao_dich = %s" in q:
-                gd = next((g for g in self.giao_dich_thanh_toan if g["ma_giao_dich"] == params[0]), None)
+                gd = next((g for g in self.giao_dich_thanh_toan if g["ma_giao_dich"] == params[0]
+                           and (len(params) < 2 or g["trang_thai_giao_dich"] == params[1])), None)
             else:
                 gd = next((g for g in reversed(self.giao_dich_thanh_toan) if g["ma_hoa_don"] == params[0] and g["trang_thai_giao_dich"] == params[1]), None)
             if not gd:
                 return None
             hd = next(h for h in self.hoa_don_thang if h["ma_hoa_don"] == gd["ma_hoa_don"])
             nv = next((n for n in self.nhan_vien if n["ma_nhan_vien"] == gd.get("ma_nhan_vien_thu")), None)
-            return {**gd, "ma_can_ho": hd["ma_can_ho"], "ky_thu_thang_nam": hd["ky_thu_thang_nam"], "tong_tien_phai_thu": hd["tong_tien_phai_thu"], "ten_nhan_vien_thu": nv["ho_ten"] if nv else None}
+            return {**hd, **gd, "ten_nhan_vien_thu": nv["ho_ten"] if nv else None}
         if "FROM giao_dich_thanh_toan WHERE ma_giao_dich = %s AND ma_hoa_don = %s" in q:
             return next((dict(g) for g in self.giao_dich_thanh_toan if g["ma_giao_dich"] == params[0] and g["ma_hoa_don"] == params[1]), None)
         if "SUM(tong_tien_phai_thu)" in q:
@@ -283,10 +285,13 @@ class _StatefulFakeDB:
                 if t["ma_tai_khoan"] == params[1]:
                     t["vai_tro"] = params[0]
                     return 1
-        if q.startswith("UPDATE cu_dan SET"):
-            for c in self.cu_dan:
-                if c["ma_tai_khoan"] == params[5]:
-                    c["ho_ten"], c["so_cccd"], c["so_dien_thoai"], c["email"], c["dia_chi"] = params[:5]
+        if q.startswith(("UPDATE cu_dan SET", "UPDATE nhan_vien SET")) and q.endswith("WHERE ma_tai_khoan = %s"):
+            prefix, _, clauses = q.partition(" SET ")
+            columns = [clause.split(" = ", 1)[0] for clause in clauses.split(" WHERE ", 1)[0].split(", ")]
+            people = self.cu_dan if prefix == "UPDATE cu_dan" else self.nhan_vien
+            for person in people:
+                if person["ma_tai_khoan"] == params[-1]:
+                    person.update(zip(columns, params[:-1]))
                     return 1
         if q.startswith("INSERT INTO can_ho"):
             self.can_ho.append({"ma_can_ho": params[0], "toa_nha": params[1], "so_tang": params[2], "so_cho_oto_mac_dinh": 1, "so_cho_oto_mua_them": 0, "trang_thai_can_ho": "dang_su_dung"})
@@ -308,6 +313,7 @@ class _StatefulFakeDB:
                 "tong_tien_phai_thu": params[5],
                 "trang_thai_hoa_don": params[6],
                 "ngay_tao_hoa_don": datetime.now().isoformat(timespec="seconds"),
+                "don_gia_da_ap_dung": json.loads(params[8]),
             })
             return 1
         if q.startswith("UPDATE hoa_don_thang SET trang_thai_hoa_don = %s"):
@@ -347,11 +353,13 @@ class _StatefulFakeDB:
             for z in self.khu_vuc:
                 if z["ma_khu_vuc"] == params[2]:
                     z["trang_thai_khu_vuc"], z["ly_do_ngung"] = params[0], params[1]
+                    z["ly_do_hoat_dong_lai"] = None
                     return dict(z)
         if q.startswith("UPDATE khu_vuc SET trang_thai_khu_vuc = %s, ly_do_ngung = NULL"):
             for z in self.khu_vuc:
-                if z["ma_khu_vuc"] == params[1]:
+                if z["ma_khu_vuc"] == params[2]:
                     z["trang_thai_khu_vuc"], z["ly_do_ngung"] = params[0], None
+                    z["ly_do_hoat_dong_lai"] = params[1]
                     return dict(z)
         if q.startswith("INSERT INTO vi_tri_do"):
             row = {"ma_vi_tri": params[0], "ma_khu_vuc": params[1], "ten_vi_tri": params[2], "nhom_vi_tri": params[3], "trang_thai_vi_tri": params[4], "ly_do_ngung": None, "thoi_gian_cap_nhat": "2026-11-16"}
@@ -361,11 +369,13 @@ class _StatefulFakeDB:
             for v in self.vi_tri_do:
                 if v["ma_vi_tri"] == params[2]:
                     v["trang_thai_vi_tri"], v["ly_do_ngung"] = params[0], params[1]
+                    v["ly_do_hoat_dong_lai"] = None
                     return dict(v)
         if q.startswith("UPDATE vi_tri_do SET trang_thai_vi_tri = %s, ly_do_ngung = NULL"):
             for v in self.vi_tri_do:
-                if v["ma_vi_tri"] == params[1]:
+                if v["ma_vi_tri"] == params[2]:
                     v["trang_thai_vi_tri"], v["ly_do_ngung"] = params[0], None
+                    v["ly_do_hoat_dong_lai"] = params[1]
                     return dict(v)
         if q.startswith("INSERT INTO bang_gia"):
             nid = len(self.bang_gia) + 1
@@ -379,8 +389,9 @@ class _StatefulFakeDB:
                     return dict(b)
         if q.startswith("UPDATE bang_gia SET trang_thai_gia = %s"):
             for b in self.bang_gia:
-                if b["ma_bang_gia"] == params[1]:
+                if b["ma_bang_gia"] == params[2]:
                     b["trang_thai_gia"] = params[0]
+                    b["thoi_gian_ket_thuc"] = b["thoi_gian_ket_thuc"] or params[1]
                     return dict(b)
         if q.startswith("INSERT INTO giao_dich_thanh_toan"):
             nid = len(self.giao_dich_thanh_toan) + 1
@@ -410,7 +421,7 @@ class TestHauDbAuthBilling(unittest.TestCase):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.tmp_path = Path(self.tmp_dir.name)
         self.file_logger = FileLogger(self.tmp_path / "logs")
-        self.session_manager = SessionManager(file_logger=self.file_logger)
+        self.session_manager = SessionManager()
         self.sent_emails: List[Tuple[str, str, str]] = []
         self.otp_service = OTPService(
             config=ServerConfig(otp_expire_seconds=300, otp_resend_cooldown_seconds=0),
@@ -434,7 +445,7 @@ class TestHauDbAuthBilling(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
-        self.session_manager.stop_reaper()
+        self.session_manager.close_all_connections()
         self.tmp_dir.cleanup()
 
     def _new_session(self, user_data: Optional[Dict[str, Any]] = None):
@@ -454,10 +465,9 @@ class TestHauDbAuthBilling(unittest.TestCase):
         seed_sql = (PROJECT_ROOT / "modules" / "auth_infra_billing" / "database" / "seed_data.sql").read_text(encoding="utf-8")
         for acc in ("admin01", "quanly01", "nhanvien01", "cudan_a101", "cudan_b202"):
             self.assertIn(acc, seed_sql)
-        for zone in ("KHU_A", "HAM_B1", "KHU_C"):
-            self.assertIn(zone, seed_sql)
-        self.assertIn("B1-12", seed_sql)
-        self.assertIn("C-08", seed_sql)
+        for zone in ("OTO_A", "OTO_B", "OTO_C", "KHU_A", "KHU_B_XE_MAY", "KHU_C_XE_MAY"):
+            self.assertIn(f"'{zone}'", seed_sql)
+        self.assertIn("'B-01'", seed_sql)
 
     def test_02_auth_login_change_password_profile_and_admin_readonly(self) -> None:
         """Kiểm tra đăng nhập, đổi mật khẩu, xem/sửa hồ sơ và chặn Admin sửa hồ sơ."""
@@ -484,6 +494,8 @@ class TestHauDbAuthBilling(unittest.TestCase):
         )
         self.assertTrue(r_prof["ok"])
         self.assertEqual(r_prof["data"]["profile"]["ho_ten"], "Lê Minh Đã Sửa")
+        self.assertEqual(r_prof["data"]["profile"]["so_dien_thoai"], "0912345678")
+        self.assertEqual(r_prof["data"]["profile"]["email"], "a101@daotien.vn")
 
         admin_sess = self._new_session()
         self.router.dispatch(
@@ -634,9 +646,14 @@ class TestHauDbAuthBilling(unittest.TestCase):
         )
         self.assertTrue(r_s_ok["ok"])
         self.db.vi_tri_do[0]["trang_thai_vi_tri"] = SlotStatus.NGUNG_SU_DUNG.value
-        r_s_act = self.router.dispatch(mgr, Actions.INFRA_ACTIVATE_SLOT, {"ma_vi_tri": "B1-01"}, "4")
+        missing_reason = self.router.dispatch(mgr, Actions.INFRA_ACTIVATE_SLOT, {"ma_vi_tri": "B1-01"}, "4a")
+        self.assertFalse(missing_reason["ok"])
+        r_s_act = self.router.dispatch(mgr, Actions.INFRA_ACTIVATE_SLOT, {
+            "ma_vi_tri": "B1-01", "ly_do_hoat_dong_lai": "  Đã sửa xong  ",
+        }, "4")
         self.assertTrue(r_s_act["ok"])
         self.assertEqual(r_s_act["data"]["slot"]["trang_thai_vi_tri"], SlotStatus.DA_PHAN_CHO.value)
+        self.assertEqual(r_s_act["data"]["slot"]["ly_do_hoat_dong_lai"], "Đã sửa xong")
 
         # Khi HAM_B1 trống hoàn toàn -> ngừng thành công
         self.db.khu_vuc[0]["so_xe_dang_gui"] = 0
@@ -645,6 +662,16 @@ class TestHauDbAuthBilling(unittest.TestCase):
         )
         self.assertTrue(r_z_ok["ok"])
         self.assertEqual(r_z_ok["data"]["zone"]["trang_thai_khu_vuc"], ZoneStatus.NGUNG_SU_DUNG.value)
+
+        without_reason = self.router.dispatch(mgr, Actions.INFRA_ACTIVATE_ZONE, {"ma_khu_vuc": "HAM_B1"}, "5a")
+        self.assertFalse(without_reason["ok"])
+        self.assertEqual(self.db.khu_vuc[0]["ly_do_ngung"], "Bảo trì")
+        activated = self.router.dispatch(mgr, Actions.INFRA_ACTIVATE_ZONE, {
+            "ma_khu_vuc": "HAM_B1", "ly_do_hoat_dong_lai": "  Hoàn tất bảo trì  ",
+        }, "5b")
+        self.assertTrue(activated["ok"])
+        self.assertEqual(activated["data"]["zone"]["ly_do_hoat_dong_lai"], "Hoàn tất bảo trì")
+        self.assertIsNone(self.db.khu_vuc[0]["ly_do_ngung"])
 
         r_p = self.router.dispatch(
             mgr,
@@ -706,8 +733,11 @@ class TestHauDbAuthBilling(unittest.TestCase):
         self.assertTrue(str(yes_res["data"]["transaction"]["ma_bien_lai"]).startswith("BL-QR-"))
 
         # Hóa đơn B2-02 thu tiền mặt tại phòng bảo vệ
+        staff = self._new_session(
+            {"ma_tai_khoan": 3, "ten_dang_nhap": "nhanvien01", "vai_tro": Roles.NHAN_VIEN.value, "ma_nhan_vien": 2}
+        )
         cash = self.router.dispatch(
-            mgr, Actions.BILLING_CONFIRM_CASH_PAYMENT, {"ma_hoa_don": inv_b202["ma_hoa_don"]}, "5"
+            staff, Actions.BILLING_CONFIRM_CASH_PAYMENT, {"ma_hoa_don": inv_b202["ma_hoa_don"]}, "5"
         )
         self.assertTrue(cash["ok"])
         self.assertTrue(str(cash["data"]["ma_bien_lai"]).startswith("BL-TM-"))
@@ -721,23 +751,75 @@ class TestHauDbAuthBilling(unittest.TestCase):
         self.assertEqual(summary["data"]["tong_da_thu"], 4_560_000.0)
         self.assertEqual(summary["data"]["tong_con_no"], 0.0)
 
+        for rate in self.db.bang_gia:
+            rate["muc_phi"] *= 2
+        payload = {"ma_hoa_don": inv_a101["ma_hoa_don"]}
+        detail = self.router.dispatch(mgr, Actions.BILLING_GET_INVOICE_DETAIL, payload, "7")["data"]
+        receipt = self.router.dispatch(res_a, Actions.BILLING_GET_RECEIPT, payload, "8")["data"]["receipt"]
+        self.assertEqual(sum(row["thanh_tien"] for row in detail["breakdown"]), 1_320_000)
+        self.assertEqual(receipt["breakdown"], detail["breakdown"])
+        self.assertEqual(receipt["tong_da_thu"], 1_320_000)
+        self.assertEqual(receipt["con_phai_thu"], 0)
+
+        inv_a101["don_gia_da_ap_dung"] = None
+        legacy = self.router.dispatch(mgr, Actions.BILLING_GET_INVOICE_DETAIL, payload, "9")["data"]
+        unknown = [line for line in legacy["breakdown"] if line["so_luong"]]
+        self.assertGreater(len(unknown), 1)
+        self.assertTrue(all(line["don_gia"] is None and line["thanh_tien"] is None for line in unknown))
+        self.assertEqual(legacy["totals"]["tong_da_thu"], 1_320_000)
+
     def test_08_ui_offscreen_all_hau_views_and_portals(self) -> None:
         """Kiểm tra render offscreen toàn bộ UI của Hậu & ghép ManagerWindow/AdminWindow."""
         _app = QApplication.instance() or QApplication([])
 
         login = LoginDialog()
         self.assertEqual(login.btn_login.text(), "Đăng nhập")
+        initial_mode = login._phone_mode
+        initial_icon = login.btn_layout_mode.icon().cacheKey()
+        self.assertEqual(login.btn_layout_mode.iconSize().width(), 12)
+        initial_layout = login._mode_heading if initial_mode else login._mode_footer
+        self.assertGreaterEqual(initial_layout.indexOf(login.btn_layout_mode), 0)
+        login.txt_username.setText("nhanvien_demo")
+        login.btn_layout_mode.click()
+        self.assertNotEqual(login._phone_mode, initial_mode)
+        self.assertNotEqual(login.btn_layout_mode.icon().cacheKey(), initial_icon)
+        self.assertEqual(login.btn_layout_mode.text(), "")
+        target_layout = login._mode_footer if initial_mode else login._mode_heading
+        self.assertGreaterEqual(target_layout.indexOf(login.btn_layout_mode), 0)
+        login.btn_layout_mode.click()
+        self.assertEqual(login._phone_mode, initial_mode)
+        self.assertEqual(login.txt_username.text(), "nhanvien_demo")
 
-        forgot = ForgotPasswordOTPDialog()
-        self.assertEqual(forgot.stack.count(), 3)
-        forgot.close()
+        for phone_mode in (False, True):
+            login._set_layout_mode(phone_mode)
+            forgot = ForgotPasswordOTPDialog(parent=login)
+            self.assertEqual(forgot._phone_mode, phone_mode)
+            self.assertEqual(forgot.size(), login.size())
+            if phone_mode:
+                self.assertEqual(login.size(), login.minimumSize())
+                self.assertEqual(login.size(), login.maximumSize())
+                self.assertEqual(forgot.size(), forgot.minimumSize())
+                self.assertEqual(forgot.size(), forgot.maximumSize())
+            else:
+                self.assertGreater(login.maximumWidth(), login.width())
+            self.assertEqual(forgot.stack.count(), 3)
+            forgot.close()
+        login.close()
 
         prof = ProfileView(vai_tro="admin")
-        self.assertFalse(prof.btn_save_profile.isEnabled())
+        self.assertFalse(hasattr(prof, "btn_save_profile"))
+        self.assertTrue(prof.txt_ho_ten.isReadOnly() and prof.txt_account_id.isReadOnly())
+        self.assertFalse(prof.txt_new_pw.isReadOnly())
 
         hr = HRView()
         hr.set_residents(self.db.fetch_all("SELECT * FROM cu_dan cd JOIN tai_khoan tk"))
         self.assertEqual(hr.tbl_residents.rowCount(), 1)
+        self.assertEqual(hr.tbl_residents.font().family(), "Times New Roman")
+        self.assertTrue(all(not hr.tabs.tabIcon(i).isNull() for i in range(hr.tabs.count())))
+        creation = CreateResidentDialog(apartments=self.db.can_ho, parent=hr)
+        self.assertEqual(creation.get_payload()["ma_can_ho"], "")
+        creation.cbo_can_ho.setEditText("A1-02")
+        self.assertEqual(creation.get_payload()["ma_can_ho"], "A1-02")
 
         infra = InfraPricingView()
         infra.set_zones(self.db.khu_vuc)
@@ -754,7 +836,7 @@ class TestHauDbAuthBilling(unittest.TestCase):
         pay_dlg.close()
 
         fin = FinanceView(read_only=True)
-        self.assertFalse(fin.btn_generate.isEnabled())
+        self.assertFalse(hasattr(fin, "btn_export"))
 
         mgr_win = ManagerWindow()
         self.assertIsInstance(mgr_win.hr_view, HRView)
