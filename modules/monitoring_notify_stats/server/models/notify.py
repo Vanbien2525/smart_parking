@@ -241,6 +241,8 @@ class NotifyModel:
                 ma_tai_khoan_ca_nhan=fields["ma_tai_khoan_ca_nhan"],
                 sender_account_id=session.ma_tai_khoan,
             )
+            if payload.get("chi_cu_dan_va_nhan_vien") is True:
+                targets = [target for target in targets if target.get("vai_tro") in (Roles.CU_DAN.value, Roles.NHAN_VIEN.value)]
             if not targets:
                 raise BusinessError("Không tìm thấy tài khoản người nhận đang hoạt động phù hợp.")
 
@@ -262,45 +264,14 @@ class NotifyModel:
             )
             ma_thong_bao = int(thong_bao["ma_thong_bao"])
 
-            push_event = self._resolve_push_event(fields["loai_thong_bao"], fields["muc_do"])
-            push_data = {
-                "ma_thong_bao": ma_thong_bao,
-                "tieu_de": fields["tieu_de"],
-                "noi_dung": fields["noi_dung"],
-                "loai_thong_bao": fields["loai_thong_bao"],
-                "muc_do": fields["muc_do"],
-                "nhom_nguoi_nhan": fields["nhom_nguoi_nhan"],
-                "ten_nguoi_gui": session.ho_ten or session.ten_dang_nhap or "Ban Quản Lý",
-                "thoi_gian_gui": str(thong_bao.get("thoi_gian_gui") or datetime.now().isoformat(timespec="seconds")),
-            }
-
-            push_candidate_ids = [
-                int(t["ma_tai_khoan"])
-                for t in targets
-                if int(t["ma_tai_khoan"]) not in sim_failed_ids
-            ]
-            push_result = self.session_manager.push_to_users(push_candidate_ids, push_event, push_data)
-
             recipient_rows: List[Dict[str, Any]] = []
-            success_count = 0
-            failed_count = 0
-            online_pushed_count = 0
-
             for target in targets:
                 acc_id = int(target["ma_tai_khoan"])
-                is_failed = acc_id in sim_failed_ids or self._has_broken_socket(acc_id, push_result)
                 send_status = (
                     NotifySendStatus.GUI_THAT_BAI.value
-                    if is_failed
+                    if acc_id in sim_failed_ids
                     else NotifySendStatus.GUI_THANH_CONG.value
                 )
-                if is_failed:
-                    failed_count += 1
-                else:
-                    success_count += 1
-                    if acc_id in push_result.get("gui_thanh_cong", []):
-                        online_pushed_count += 1
-
                 rec = tx.execute_returning(
                     """
                     INSERT INTO nguoi_nhan_thong_bao (
@@ -319,6 +290,38 @@ class NotifyModel:
                 )
                 recipient_rows.append(rec)
 
+        # Người nhận có thể xác nhận ngay khi thấy cảnh báo, nên bản ghi phải được lưu trước khi đẩy socket.
+        push_event = self._resolve_push_event(fields["loai_thong_bao"], fields["muc_do"])
+        push_data = {
+            "ma_thong_bao": ma_thong_bao,
+            "tieu_de": fields["tieu_de"],
+            "noi_dung": fields["noi_dung"],
+            "loai_thong_bao": fields["loai_thong_bao"],
+            "muc_do": fields["muc_do"],
+            "nhom_nguoi_nhan": fields["nhom_nguoi_nhan"],
+            "ten_nguoi_gui": session.ho_ten or session.ten_dang_nhap or "Ban Quản Lý",
+            "thoi_gian_gui": str(thong_bao.get("thoi_gian_gui") or datetime.now().isoformat(timespec="seconds")),
+        }
+        candidates = [int(row["ma_tai_khoan_nhan"]) for row in recipient_rows
+                      if int(row["ma_tai_khoan_nhan"]) not in sim_failed_ids]
+        push_result = self.session_manager.push_to_users(candidates, push_event, push_data)
+        broken_ids = {account_id for account_id in candidates if self._has_broken_socket(account_id, push_result)}
+        if broken_ids:
+            db.execute(
+                """
+                UPDATE nguoi_nhan_thong_bao SET trang_thai_gui = %s
+                WHERE ma_thong_bao = %s AND ma_tai_khoan_nhan = ANY(%s)
+                """,
+                (NotifySendStatus.GUI_THAT_BAI.value, ma_thong_bao, sorted(broken_ids)),
+            )
+            for row in recipient_rows:
+                if int(row["ma_tai_khoan_nhan"]) in broken_ids:
+                    row["trang_thai_gui"] = NotifySendStatus.GUI_THAT_BAI.value
+
+        failed_count = sum(row["trang_thai_gui"] == NotifySendStatus.GUI_THAT_BAI.value for row in recipient_rows)
+        success_count = len(recipient_rows) - failed_count
+        online_pushed_count = len(set(push_result.get("gui_thanh_cong", ())) - broken_ids)
+
         if draft_id:
             with self._draft_lock:
                 self._drafts.pop(draft_id, None)
@@ -336,6 +339,9 @@ class NotifyModel:
                 "loai_thong_bao": fields["loai_thong_bao"],
                 "muc_do": fields["muc_do"],
                 "nhom_nguoi_nhan": fields["nhom_nguoi_nhan"],
+                "vai_tro_nguoi_nhan": sorted({target["vai_tro"] for target in targets}),
+                "ten_dang_nhap_nguoi_nhan": targets[0]["ten_dang_nhap"]
+                if fields["nhom_nguoi_nhan"] == NotifyRecipientGroups.CA_NHAN.value else None,
                 "tong_nguoi_nhan": len(recipient_rows),
                 "gui_thanh_cong": success_count,
                 "gui_that_bai": failed_count,
@@ -608,21 +614,24 @@ class NotifyModel:
         auto_ack = bool(payload.get("auto_ack", True))
 
         db = self._db()
+        acknowledged = 0
         with db.transaction() as tx:
             if auto_ack and session.vai_tro != Roles.ADMIN.value:
-                tx.execute(
-                    """
+                conditions = ["ma_tai_khoan_nhan = %s", "trang_thai_tiep_nhan = %s"]
+                params = [NotifyAckStatus.DA_TIEP_NHAN.value, uid, NotifyAckStatus.CHUA_TIEP_NHAN.value]
+                if only_unread:
+                    conditions.append("da_doc = FALSE")
+                if loai:
+                    conditions.append("ma_thong_bao IN (SELECT ma_thong_bao FROM thong_bao WHERE loai_thong_bao = %s)")
+                    params.append(loai)
+                acknowledged = tx.execute(
+                    f"""
                     UPDATE nguoi_nhan_thong_bao
                     SET trang_thai_tiep_nhan = %s,
                         thoi_gian_tiep_nhan = COALESCE(thoi_gian_tiep_nhan, CURRENT_TIMESTAMP)
-                    WHERE ma_tai_khoan_nhan = %s
-                      AND trang_thai_tiep_nhan = %s
+                    WHERE {" AND ".join(conditions)}
                     """,
-                    (
-                        NotifyAckStatus.DA_TIEP_NHAN.value,
-                        uid,
-                        NotifyAckStatus.CHUA_TIEP_NHAN.value,
-                    ),
+                    tuple(params),
                 )
 
             rows = tx.fetch_all(
@@ -654,6 +663,13 @@ class NotifyModel:
                 """,
                 (uid,),
             )
+
+        if acknowledged:
+            self.session_manager.push_to_roles((Roles.QUAN_LY.value, Roles.ADMIN.value), PushEvents.DATA_CHANGED,
+                                               {"topics": ["sent_notices"]})
+            if session.vai_tro in (Roles.CU_DAN.value, Roles.NHAN_VIEN.value):
+                self.session_manager.push_to_users((uid,), PushEvents.DATA_CHANGED, {"topics": ["inbox"]},
+                                                   exclude_session_id=session.session_id)
 
         filtered = rows
         if only_unread:

@@ -4,12 +4,14 @@
 căn lề, màu sắc, bảng biểu, thẻ KPI, sơ đồ bãi xe và cảnh báo khẩn cấp đồng bộ 100%.
 """
 
+from math import ceil
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QSize, Qt, QTimer, Signal, QVariantAnimation
+from PySide6.QtGui import QAbstractTextDocumentLayout, QColor, QFont, QPalette, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QDialog,
     QFrame,
@@ -20,6 +22,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QVBoxLayout,
     QWidget,
@@ -74,6 +79,89 @@ def style_table(table: QTableWidget) -> QTableWidget:
     return table
 
 
+class FittedTable(QTableWidget):
+    """Giữ cột đủ rộng theo nội dung và chia đều phần dư của bảng."""
+
+    def __init__(self, headers, parent=None):
+        super().__init__(0, len(headers), parent)
+        self.setHorizontalHeaderLabels(headers)
+        style_table(self)
+        self.setWordWrap(False)
+        self.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        header = self.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionsMovable(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        header.setTextElideMode(Qt.TextElideMode.ElideNone)
+        header.setResizeContentsPrecision(-1)
+
+    def fit_columns(self):
+        header = self.horizontalHeader()
+        widths = [max(header.sectionSizeHint(i), self.sizeHintForColumn(i)) for i in range(self.columnCount())]
+        extra, remainder = divmod(max(0, self.viewport().width() - sum(widths)), len(widths))
+        for i, width in enumerate(widths):
+            self.setColumnWidth(i, width + extra + (i < remainder))
+
+    def viewportEvent(self, event):
+        handled = super().viewportEvent(event)
+        if event.type() == QEvent.Type.Resize and self.columnCount():
+            self.fit_columns()
+        return handled
+
+
+class WrappedTableTextDelegate(QStyledItemDelegate):
+    """Đo và vẽ văn bản nhiều dòng theo độ rộng thực của ô."""
+
+    _HORIZONTAL_PADDING = 10
+    _VERTICAL_PADDING = 8
+
+    @staticmethod
+    def _document(font, text: str, width: int) -> QTextDocument:
+        document = QTextDocument()
+        document.setDocumentMargin(0)
+        document.setDefaultFont(font)
+        options = document.defaultTextOption()
+        options.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        document.setDefaultTextOption(options)
+        document.setPlainText(text)
+        document.setTextWidth(max(1, width))
+        return document
+
+    def paint(self, painter, option, index) -> None:
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        item.text = ""
+        table = self.parent()
+        table.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, table)
+
+        x, y = self._HORIZONTAL_PADDING, self._VERTICAL_PADDING
+        rect = item.rect.adjusted(x, y, -x, -y)
+        document = self._document(item.font, text, rect.width())
+        context = QAbstractTextDocumentLayout.PaintContext()
+        role = (QPalette.ColorRole.HighlightedText if item.state & QStyle.StateFlag.State_Selected
+                else QPalette.ColorRole.Text)
+        context.palette.setColor(QPalette.ColorRole.Text, item.palette.color(role))
+        painter.save()
+        painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+        offset = 0
+        if not item.displayAlignment & Qt.AlignmentFlag.AlignTop:
+            offset = max(0, (rect.height() - document.size().height()) / 2)
+        painter.translate(rect.left(), rect.top() + offset)
+        document.documentLayout().draw(painter, context)
+        painter.restore()
+
+    def sizeHint(self, option, index) -> QSize:
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        table = self.parent()
+        width = table.columnWidth(index.column())
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        document = self._document(item.font, text, width - 2 * self._HORIZONTAL_PADDING)
+        return QSize(width, ceil(document.size().height()) + 2 * self._VERTICAL_PADDING + 1)
+
+
 def _apply_soft_shadow(widget: QWidget, blur: int = 16, alpha: int = 18) -> None:
     shadow = QGraphicsDropShadowEffect(widget)
     shadow.setBlurRadius(blur)
@@ -117,7 +205,7 @@ class SectionCard(QFrame):
         )
         title_col.addWidget(self.title_label)
 
-        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label = QLabel(subtitle, self)
         self.subtitle_label.setProperty("class", "CardSubtitle")
         self.subtitle_label.setStyleSheet(
             f"font-size: 12px; color: {Colors.TEXT_MUTED}; border: none;"
@@ -180,7 +268,7 @@ class StatCard(QFrame):
         )
         layout.addWidget(self.lbl_value)
 
-        self.lbl_sub = QLabel(subtext)
+        self.lbl_sub = QLabel(subtext, self)
         self.lbl_sub.setStyleSheet(
             f"font-size: 11.5px; color: {Colors.TEXT_SECONDARY}; border: none;"
         )
@@ -202,14 +290,17 @@ class StatusBadge(QLabel):
         text: str,
         variant: str = "neutral",
         parent: Optional[QWidget] = None,
+        *,
+        variants: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> None:
         super().__init__(text, parent)
+        self._variants = BADGE_VARIANTS if variants is None else variants
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.set_variant(variant)
 
     def set_variant(self, variant: str) -> None:
-        style = BADGE_VARIANTS.get(variant, BADGE_VARIANTS["neutral"])
+        style = self._variants.get(variant, self._variants["neutral"])
         self.setStyleSheet(
             f"background-color: {style['bg']}; color: {style['text']}; "
             f"border: 1px solid {style['border']}; border-radius: 10px; "
@@ -222,6 +313,7 @@ class RoleBadge(QLabel):
 
     def __init__(self, role_code: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self.setObjectName("RoleBadge")
         theme = ROLE_THEMES.get(role_code, ROLE_THEMES["cu_dan"])
         self.setText(theme.label)
         self.setStyleSheet(
@@ -358,7 +450,7 @@ class EmergencyDialog(QDialog):
 
 
 class ToastNotification(QFrame):
-    """Thông báo nổi gọn nhẹ góc phải dưới cho phản hồi thao tác & tin thường."""
+    """Thông báo nổi cho phản hồi thao tác và tin thường."""
 
     def __init__(
         self,
@@ -366,25 +458,87 @@ class ToastNotification(QFrame):
         variant: str = "info",
         duration_ms: int = 3500,
         parent: Optional[QWidget] = None,
+        *,
+        from_top: bool = False,
     ) -> None:
         super().__init__(parent)
-        self.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self._from_top = from_top
         style = BADGE_VARIANTS.get(variant, BADGE_VARIANTS["info"])
-        self.setStyleSheet(
-            f"QFrame {{ background-color: #FFFFFF; border: 1px solid {style['border']}; "
-            f"border-left: 4px solid {style['text']}; border-radius: 10px; }}"
-        )
+        if from_top:
+            self.setObjectName("TopToast")
+            self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.setStyleSheet(
+                f"QFrame#TopToast {{ background-color: {style['bg']}; border: 1px solid {style['border']}; "
+                "border-radius: 12px; }"
+            )
+        else:
+            self.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+            self.setStyleSheet(
+                f"QFrame {{ background-color: #FFFFFF; border: 1px solid {style['border']}; "
+                f"border-left: 4px solid {style['text']}; border-radius: 10px; }}"
+            )
         _apply_soft_shadow(self, blur=20, alpha=35)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 10)
         lbl = QLabel(message)
-        lbl.setWordWrap(True)
-        lbl.setMaximumWidth(320)
         lbl.setStyleSheet(f"color: {Colors.TEXT_PRIMARY}; font-weight: 600; border: none;")
+        if from_top:
+            lbl.setTextFormat(Qt.TextFormat.PlainText)
+            lbl.ensurePolished()
+            self._message_label = lbl
+            self._unwrapped_width = lbl.sizeHint().width()
+        else:
+            lbl.setWordWrap(True)
+            lbl.setMaximumWidth(320)
         layout.addWidget(lbl)
 
         QTimer.singleShot(duration_ms, self.close)
+
+    def _show_from_top(self) -> None:
+        self._fit_top_message()
+        self._move_from_top(-self.height())
+        self.parentWidget().installEventFilter(self)
+        self.show()
+        self.raise_()
+        animation = QVariantAnimation(self)
+        animation.setDuration(240)
+        animation.setStartValue(-self.height())
+        animation.setEndValue(18)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.valueChanged.connect(self._move_from_top)
+        animation.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def _window_center_x(self) -> int:
+        parent = self.parentWidget()
+        window = parent.window()
+        return parent.mapFrom(window, QPoint(window.width() // 2, 0)).x()
+
+    def _fit_top_message(self) -> None:
+        center_x = self._window_center_x()
+        space = 2 * min(center_x, self.parentWidget().width() - center_x)
+        margins = self.layout().contentsMargins()
+        max_text_width = min(520, max(1, space - margins.left() - margins.right() - 12))
+        self._message_label.setFixedWidth(min(self._unwrapped_width, max_text_width))
+        self._message_label.setWordWrap(self._unwrapped_width > max_text_width)
+        self.adjustSize()
+
+    def _move_from_top(self, y: int) -> None:
+        self.move(self._window_center_x() - self.width() // 2, y)
+
+    def eventFilter(self, watched, event):
+        if self._from_top and watched is self.parentWidget() and event.type() in (
+            QEvent.Type.Move, QEvent.Type.Resize,
+        ):
+            self._fit_top_message()
+            self._move_from_top(self.y())
+        return super().eventFilter(watched, event)
+
+    @classmethod
+    def dismiss_top(cls, parent: QWidget) -> None:
+        for toast in parent.findChildren(cls, "TopToast", Qt.FindChildOption.FindDirectChildrenOnly):
+            toast.close()
 
     @classmethod
     def show_toast(
@@ -393,8 +547,19 @@ class ToastNotification(QFrame):
         message: str,
         variant: str = "info",
         duration_ms: int = 3500,
+        *,
+        from_top: bool = False,
     ) -> "ToastNotification":
-        toast = cls(message, variant=variant, duration_ms=duration_ms, parent=parent_window)
+        if parent_window.window().property("staffShell"):
+            from_top = True
+            if variant == "warning":
+                variant = "danger"
+        if from_top:
+            cls.dismiss_top(parent_window)
+        toast = cls(message, variant=variant, duration_ms=duration_ms, parent=parent_window, from_top=from_top)
+        if from_top:
+            toast._show_from_top()
+            return toast
         toast.adjustSize()
         geo = parent_window.geometry()
         x = geo.x() + geo.width() - toast.width() - 24

@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QTabWidget,
     QTableWidget,
@@ -21,14 +20,15 @@ from PySide6.QtWidgets import (
 )
 
 from modules.core_network.client.network.socket_client import SocketClient
-from modules.monitoring_notify_stats.client.theme.components import SectionCard, StatCard, StatusBadge, set_button_variant, style_table
+from modules.monitoring_notify_stats.client.theme.components import SectionCard, StatCard, StatusBadge, ToastNotification, set_button_variant, style_table
 from modules.monitoring_notify_stats.client.theme.tokens import Colors, Fonts
 from modules.core_network.shared.constants import PricingGroups, RequestStatus
 
 
 def _fmt_vnd(val: Any) -> str:
     try:
-        return f"{int(round(float(val or 0))):,} đ".replace(",", ".")
+        amount = f"{float(val or 0):,.2f}".rstrip("0").rstrip(".")
+        return amount.translate(str.maketrans(".,", ",.")) + " đ"
     except (TypeError, ValueError):
         return "0 đ"
 
@@ -38,7 +38,7 @@ class ExtraSlotRequestDialog(QDialog):
 
     def __init__(self, extra_fee: float = 0.0, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Gửi yêu cầu mua thêm chỗ đỗ ô tô (3.3.1)")
+        self.setWindowTitle("Mua thêm ô đỗ ô tô")
         self.setMinimumWidth(460)
         self.setModal(True)
 
@@ -47,8 +47,8 @@ class ExtraSlotRequestDialog(QDialog):
         root.setSpacing(12)
 
         lbl_info = QLabel(
-            f"Đơn giá áp dụng cho chỗ đỗ ô tô mua thêm: {_fmt_vnd(extra_fee)} / tháng "
-            "(chờ Ban Quản Lý phê duyệt và cấp ô đỗ cụ thể)."
+            f"Đơn giá {_fmt_vnd(extra_fee)} / tháng. Sau khi được duyệt, ô đỗ thuộc quyền sử dụng "
+            "của căn hộ và có thể gán cho một ô tô."
         )
         lbl_info.setWordWrap(True)
         lbl_info.setStyleSheet(
@@ -59,14 +59,14 @@ class ExtraSlotRequestDialog(QDialog):
 
         form = QFormLayout()
         form.setSpacing(10)
-        self.txt_preference = QLineEdit("Hầm B1 - Ô tô Cư dân")
-        self.txt_preference.setPlaceholderText("VD: Hầm B1 gần thang máy tòa A")
+        self.txt_preference = QLineEdit()
+        self.txt_preference.setPlaceholderText("Nhập khu vực hoặc vị trí mong muốn")
+        form.addRow("Vị trí mong muốn", self.txt_preference)
         self.txt_reason = QTextEdit()
         self.txt_reason.setPlaceholderText("VD: Gia đình có thêm xe ô tô thứ 2 phục vụ đi làm...")
         self.txt_reason.setMaximumHeight(100)
 
-        form.addRow("Nhu cầu vị trí (*):", self.txt_preference)
-        form.addRow("Lý do mua thêm (*):", self.txt_reason)
+        form.addRow("Lý do mua thêm", self.txt_reason)
         root.addLayout(form)
 
         row = QHBoxLayout()
@@ -83,10 +83,12 @@ class ExtraSlotRequestDialog(QDialog):
 
     def _on_accept(self) -> None:
         if not self.txt_preference.text().strip():
-            QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng nhập nhu cầu vị trí.")
+            ToastNotification.show_toast(self, "Vui lòng nhập vị trí.", variant="warning", from_top=True)
             return
         if not self.txt_reason.toPlainText().strip():
-            QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng nhập lý do mua thêm chỗ đỗ.")
+            ToastNotification.show_toast(
+                self, "Vui lòng nhập lý do mua thêm ô đỗ.", variant="warning", from_top=True,
+            )
             return
         self.accept()
 

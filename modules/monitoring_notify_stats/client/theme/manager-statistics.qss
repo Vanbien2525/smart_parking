@@ -1,0 +1,149 @@
+QWidget#ManagerStatistics QLabel, QWidget#ManagerStatistics QPushButton,
+QWidget#ManagerStatistics QComboBox, QWidget#ManagerStatistics QDateEdit,
+QWidget#ManagerStatistics QCalendarWidget, QWidget#ManagerStatistics QToolButton,
+QWidget#ManagerStatistics QSpinBox, QWidget#ManagerStatistics QLineEdit,
+QWidget#ManagerStatistics QTabBar, QWidget#ManagerStatistics QAbstractItemView,
+QWidget#ManagerStatistics QHeaderView, QWidget#StatisticsPlot {
+    font-family: "Times New Roman";
+    font-size: 15px;
+    color: #24392F;
+}
+
+QFrame#StatisticsFilter, QWidget#ManagerStatistics QFrame#StatCard {
+    background-color: rgba(252, 251, 248, 230);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QWidget#ManagerStatistics QFrame#StatCard[revenue="true"] {
+    border-top-color: #D9B061;
+}
+
+QWidget#ManagerStatistics QLabel#StatisticsCardTitle {
+    font-weight: 700;
+    color: #354C40;
+}
+
+QWidget#ManagerStatistics QLabel#StatisticsCardValue {
+    font-size: 23px;
+    font-weight: 700;
+    color: #1F6F54;
+}
+
+QWidget#ManagerStatistics QLabel#StatisticsCardCaption {
+    font-size: 14px;
+    color: #465E52;
+}
+
+QWidget#ManagerStatistics QLabel#StatisticsError {
+    color: #842F2B;
+}
+
+QWidget#ManagerStatistics QComboBox, QWidget#ManagerStatistics QDateEdit,
+QWidget#ManagerStatistics QPushButton[variant="default"] {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    padding: 6px 10px;
+    min-height: 22px;
+}
+
+QWidget#ManagerStatistics QComboBox, QWidget#ManagerStatistics QDateEdit {
+    padding-right: 27px;
+}
+
+QWidget#ManagerStatistics QComboBox:hover, QWidget#ManagerStatistics QDateEdit:hover,
+QWidget#ManagerStatistics QPushButton[variant="default"]:hover,
+QWidget#ManagerStatistics QComboBox:focus, QWidget#ManagerStatistics QDateEdit:focus,
+QWidget#ManagerStatistics QPushButton[variant="default"]:focus {
+    border-color: #1F6F54;
+}
+
+QWidget#ManagerStatistics QPushButton[variant="default"]:checked {
+    background-color: #D8E4DF;
+    color: #173D30;
+    border-color: #A8BFB2;
+}
+
+QWidget#ManagerStatistics QComboBox::drop-down, QWidget#ManagerStatistics QDateEdit::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 23px;
+    border: none;
+    background: transparent;
+}
+
+QWidget#ManagerStatistics QComboBox::down-arrow, QWidget#ManagerStatistics QDateEdit::down-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+    width: 12px;
+    height: 12px;
+}
+
+QWidget#ManagerStatistics QComboBox QAbstractItemView,
+QWidget#ManagerStatistics QCalendarWidget QAbstractItemView {
+    background-color: #FCFBF8;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QWidget#ManagerStatistics QTabWidget::pane {
+    background-color: rgba(245, 244, 240, 222);
+    border: 1px solid #BECFC6;
+    border-radius: 12px;
+    padding: 0;
+}
+
+QWidget#ManagerStatistics QTabBar::tab {
+    background-color: #F5F4F0;
+    color: #354C40;
+    border: 1px solid #BECFC6;
+    border-radius: 8px;
+    margin-right: 6px;
+    margin-bottom: 5px;
+    padding: 7px 12px;
+    font-weight: 700;
+}
+
+QWidget#ManagerStatistics QTabBar::tab:hover {
+    background-color: #E8EDE8;
+}
+
+QWidget#ManagerStatistics QTabBar::tab:selected {
+    background-color: #D8E4DF;
+    color: #1F6F54;
+    border-bottom: 2px solid #D9B061;
+}
+
+QScrollArea#StatisticsChart {
+    background-color: #FCFBF8;
+    border: 1px solid #BECFC6;
+    border-radius: 9px;
+}
+
+QWidget#ManagerStatistics QTableWidget::item {
+    padding: 4px 9px;
+}
+
+QWidget#ManagerStatistics QHeaderView::section {
+    font-size: 13px;
+    padding: 8px 9px;
+}
+
+QWidget#ManagerStatistics QScrollBar::handle {
+    background: #AEC4B8;
+    border-radius: 4px;
+}
+
+QWidget#ManagerStatistics QScrollBar::handle:hover {
+    background: #7F9E8E;
+}
+
+QToolTip {
+    font-family: "Times New Roman";
+    font-size: 14px;
+    color: #24392F;
+    background-color: #F5F4F0;
+    border: 1px solid #BECFC6;
+    padding: 5px;
+}

@@ -1,14 +1,44 @@
-from modules.auth_infra_billing.database.reporting import _resolve_db, _safe_fetch_all, _safe_fetch_one, collect_parking_capacity
-import base64
+from modules.auth_infra_billing.database.parking_history import parking_image_base64, parking_sessions, recorded_parking_exits
+from modules.auth_infra_billing.database.reporting import (
+    _resolve_db, _safe_fetch_all, _safe_fetch_one, collect_operational_capacity, collect_parking_capacity,
+)
+from collections import defaultdict
 from datetime import datetime
-from pathlib import Path
+from decimal import Decimal
+from itertools import chain
 from typing import Any, Dict, List
-from modules.core_network.server.services.file_logger import FileLogger
+from modules.core_network.server.services.file_logger import FileLogger, _to_date
 from modules.core_network.server.network.router import BusinessError
 from modules.core_network.server.models.session_manager import ClientSession, SessionManager
 from modules.core_network.server.models.state_store import StateStore
-from modules.core_network.shared.constants import SlotStatus, TransactionStatus
-from server.config import BASE_DIR
+from modules.core_network.shared.constants import SlotStatus, TransactionStatus, VehicleTypes
+from modules.core_network.shared.validators import normalize_plate
+
+
+def _report_scope(day, row):
+    return (day, str(row.get("ma_khu_vuc") or "").upper(),
+            str(row.get("ma_nhan_vien_ra") or row.get("ma_nhan_vien") or ""), str(row.get("ca_lam_viec") or ""))
+
+
+def _unmatched_shift_totals(reports, details):
+    """Trừ giao dịch đã có chi tiết rồi chỉ bù phần còn thiếu của từng báo cáo ca."""
+    gaps = {scope: max(0, total - details.get(scope, 0)) for scope, total in reports.items()}
+    scopes_by_area = defaultdict(list)
+    for scope in gaps:
+        scopes_by_area[scope[:2]].append(scope)
+
+    # Nhật ký cũ có thể thiếu mã nhân viên hoặc loại ca. Đối chiếu trong cùng ngày và khu vực.
+    partial = [(scope, total) for scope, total in details.items() if scope not in reports and not all(scope[2:])]
+    for scope, total in sorted(partial, key=lambda item: sum(bool(value) for value in item[0][2:]), reverse=True):
+        for candidate in scopes_by_area[scope[:2]]:
+            if any(known and known != actual for known, actual in zip(scope[2:], candidate[2:])):
+                continue
+            covered = min(total, gaps[candidate])
+            gaps[candidate] -= covered
+            total -= covered
+            if not total:
+                break
+    return gaps
 
 
 class ParkingMonitorModel:
@@ -210,7 +240,7 @@ class ParkingMonitorModel:
             db,
             """
             SELECT ma_khu_vuc, ten_khu_vuc, ma_loai_xe, tong_so_cho,
-                   so_xe_dang_gui, trang_thai_khu_vuc, ly_do_ngung
+                   so_xe_dang_gui, trang_thai_khu_vuc, ly_do_ngung, ly_do_hoat_dong_lai
             FROM khu_vuc
             ORDER BY ma_khu_vuc ASC
             """,
@@ -256,9 +286,11 @@ class ParkingMonitorModel:
         alloc_rows = _safe_fetch_all(
             db,
             """
-            SELECT pb.ma_vi_tri,
+            SELECT pb.ma_phan_bo,
+                   pb.ma_vi_tri,
                    pb.ma_can_ho,
                    pb.loai_cho_cap,
+                   pb.ngay_cap,
                    pt.bien_so_xe,
                    cd.ho_ten AS ten_chu_xe
             FROM phan_bo_cho_do pb
@@ -294,6 +326,12 @@ class ParkingMonitorModel:
             enriched_slots.append(
                 {
                     **s,
+                    "da_dang_ky": alloc is not None or st == SlotStatus.DA_PHAN_CHO.value,
+                    "ma_phan_bo": (alloc or {}).get("ma_phan_bo"),
+                    "can_ho_duoc_cap": (alloc or {}).get("ma_can_ho") or "",
+                    "loai_cho_cap": (alloc or {}).get("loai_cho_cap") or "",
+                    "ngay_cap": (alloc or {}).get("ngay_cap"),
+                    "dang_trong_bai": active is not None,
                     "bien_so_xe": bien_so,
                     "loai_khach": (active or {}).get("loai_khach") or ("cu_dan" if alloc else ""),
                     "ten_chu_xe": ten_chu,
@@ -303,19 +341,22 @@ class ParkingMonitorModel:
             )
 
         cap_summary = collect_parking_capacity(db, self.state_store)
+        summary = {
+            "tong_suc_chua": cap_summary.get("tong_suc_chua", 0),
+            "tong_xe_dang_gui": cap_summary.get("tong_xe_dang_gui", 0),
+            "xe_cu_dan_dang_gui": cap_summary.get("xe_cu_dan_dang_gui", 0),
+            "xe_vang_lai_dang_gui": cap_summary.get("xe_vang_lai_dang_gui", 0),
+            "cho_con_trong": cap_summary.get("cho_con_trong", 0),
+            **counts,
+        }
+        if payload.get("include_capacity"):
+            summary["operational"] = collect_operational_capacity(db, self.state_store, zones) if zones else {}
         return {
             "updated_at": datetime.now().isoformat(timespec="seconds"),
             "zones": zones,
             "slots": enriched_slots,
             "active_parkings": active_items,
-            "summary": {
-                "tong_suc_chua": cap_summary.get("tong_suc_chua", 0),
-                "tong_xe_dang_gui": cap_summary.get("tong_xe_dang_gui", 0),
-                "xe_cu_dan_dang_gui": cap_summary.get("xe_cu_dan_dang_gui", 0),
-                "xe_vang_lai_dang_gui": cap_summary.get("xe_vang_lai_dang_gui", 0),
-                "cho_con_trong": cap_summary.get("cho_con_trong", 0),
-                **counts,
-            },
+            "summary": summary,
         }
 
     @staticmethod
@@ -346,30 +387,67 @@ class ParkingMonitorModel:
             limit=0,
         )
 
-    def stats_vehicle_turns(self, start_date, end_date, ma_khu_vuc) -> Dict[str, Any]:
-        """1.8.1: Thống kê lượt xe vào/ra theo ngày và khu vực."""
+    @staticmethod
+    def _event_hour(stamp: str) -> int | None:
+        if len(stamp) < 16:
+            return None
+        try:
+            return datetime.fromisoformat(stamp).hour
+        except ValueError:
+            return None
 
-        history_rows = self._query_all_parking_history(start_date, end_date, ma_khu_vuc)
-        by_day: Dict[str, Dict[str, Any]] = {}
+    def _statistics_events(self, db, start_date, end_date, ma_khu_vuc, ma_loai_xe):
+        records = chain(recorded_parking_exits(db, start_date, end_date, strict=True),
+                        self._query_all_parking_history(start_date, end_date, ma_khu_vuc))
+        recorded_entries = set()
+        for row in records:
+            if ma_khu_vuc and str(row.get("ma_khu_vuc") or "").upper() != ma_khu_vuc:
+                continue
+            if ma_loai_xe and str(row.get("ma_loai_xe") or "").upper() != ma_loai_xe:
+                continue
+            entered = row.get("thoi_gian_vao") or (row.get("timestamp") if row.get("trang_thai") == "dang_gui" else "")
+            if entered:
+                recorded_entries.add((normalize_plate(str(row.get("bien_so_xe") or "")), str(entered).replace(" ", "T", 1)[:19]))
+            yield row
 
-        for rec in history_rows:
-            in_day = str(rec.get("thoi_gian_vao") or rec.get("timestamp") or "")[:10]
-            if in_day and self._in_date_range(in_day, start_date, end_date):
-                bucket = by_day.setdefault(
-                    in_day, {"ngay": in_day, "luot_vao": 0, "luot_ra": 0, "bao_cao_ca": 0}
-                )
-                bucket["luot_vao"] += 1
+        for active in self._collect_active_parking_items(db, ma_khu_vuc=ma_khu_vuc, ma_loai_xe=ma_loai_xe):
+            stamp = str(active.get("thoi_gian_vao") or "").replace(" ", "T", 1)[:19]
+            key = (normalize_plate(active["bien_so_xe"]), stamp)
+            if key[0] and self._in_date_range(stamp, start_date, end_date) and key not in recorded_entries:
+                yield active
 
-            out_raw = rec.get("thoi_gian_ra")
-            if out_raw or rec.get("trang_thai") == "da_ra_bai":
-                out_day = str(out_raw or rec.get("timestamp") or "")[:10]
-                if out_day and self._in_date_range(out_day, start_date, end_date):
-                    bucket = by_day.setdefault(
-                        out_day, {"ngay": out_day, "luot_vao": 0, "luot_ra": 0, "bao_cao_ca": 0}
-                    )
-                    bucket["luot_ra"] += 1
+    def stats_vehicle_turns(self, start_date, end_date, ma_khu_vuc, ma_loai_xe="", *, include_hourly=False) -> Dict[str, Any]:
+        """1.8.1: Thống kê lượt xe vào/ra theo ngày, khu vực và loại xe."""
 
         db = self._db()
+        by_day: Dict[str, Dict[str, Any]] = {}
+        hourly = []
+        if include_hourly and start_date == end_date and _to_date(start_date):
+            hourly = [{"gio": hour, "luot_vao": 0, "luot_ra": 0} for hour in range(24)]
+        entries = set()
+        exits = set()
+        exit_details = defaultdict(int)
+
+        for rec in self._statistics_events(db, start_date, end_date, ma_khu_vuc, ma_loai_xe):
+            stay = rec.get("ma_luot_gui")
+            state = rec.get("trang_thai")
+            timestamp = rec.get("timestamp")
+            entered = rec.get("thoi_gian_vao") or (timestamp if state == "dang_gui" else "")
+            exited = rec.get("thoi_gian_ra") or (timestamp if state == "da_ra_bai" else "")
+            for field, stamp, seen in (("luot_vao", entered, entries), ("luot_ra", exited, exits)):
+                stamp = str(stamp or "")
+                if (stay and stay in seen) or not self._in_date_range(stamp, start_date, end_date):
+                    continue
+                day = stamp[:10]
+                bucket = by_day.setdefault(day, {"ngay": day, "luot_vao": 0, "luot_ra": 0, "bao_cao_ca": 0})
+                bucket[field] += 1
+                if field == "luot_ra" and (not ma_loai_xe or rec.get("loai_khach") == "vang_lai"):
+                    exit_details[_report_scope(day, rec)] += 1
+                if stay:
+                    seen.add(stay)
+                if hourly and (hour := self._event_hour(stamp)) is not None:
+                    hourly[hour][field] += 1
+
         conds = ["1=1"]
         params: List[Any] = []
         if start_date:
@@ -382,18 +460,22 @@ class ParkingMonitorModel:
             conds.append("ma_khu_vuc = %s")
             params.append(ma_khu_vuc)
 
-        report_rows = _safe_fetch_all(
-            db,
+        report_turns = {
+            VehicleTypes.O_TO.value: "so_luot_oto_vang_lai",
+            VehicleTypes.XE_MAY.value: "so_luot_xemay_vang_lai",
+        }.get(ma_loai_xe, "so_luot_oto_vang_lai + so_luot_xemay_vang_lai + so_luot_xe_cu_dan")
+        report_rows = db.fetch_all(
             f"""
-            SELECT ngay_ghi_nhan,
-                   COALESCE(SUM(so_luot_oto_vang_lai + so_luot_xemay_vang_lai + so_luot_xe_cu_dan), 0) AS tong_luot
+            SELECT ngay_ghi_nhan, ma_khu_vuc, ma_nhan_vien, ca_lam_viec,
+                   COALESCE(SUM({report_turns}), 0) AS tong_luot
             FROM bao_cao_luot_va_thu_phi
             WHERE {" AND ".join(conds)}
-            GROUP BY ngay_ghi_nhan
+            GROUP BY ngay_ghi_nhan, ma_khu_vuc, ma_nhan_vien, ca_lam_viec
             ORDER BY ngay_ghi_nhan ASC
             """,
             tuple(params),
         )
+        reports = {}
         for rr in report_rows:
             d = str(rr.get("ngay_ghi_nhan") or "")[:10]
             if not d:
@@ -403,14 +485,14 @@ class ParkingMonitorModel:
                 d, {"ngay": d, "luot_vao": 0, "luot_ra": 0, "bao_cao_ca": 0}
             )
             bucket["bao_cao_ca"] += rep_turns
-            if bucket["luot_vao"] == 0 and bucket["luot_ra"] == 0 and rep_turns > 0:
-                bucket["luot_vao"] = rep_turns
-                bucket["luot_ra"] = rep_turns
+            reports[_report_scope(d, rr)] = rep_turns
+        for scope, gap in _unmatched_shift_totals(reports, exit_details).items():
+            by_day[scope[0]]["luot_ra"] += gap
 
         series = [by_day[k] for k in sorted(by_day.keys())]
         tong_vao = sum(int(x["luot_vao"]) for x in series)
         tong_ra = sum(int(x["luot_ra"]) for x in series)
-        return {
+        result = {
             "start_date": start_date,
             "end_date": end_date,
             "ma_khu_vuc": ma_khu_vuc,
@@ -419,104 +501,49 @@ class ParkingMonitorModel:
             "tong_luot": tong_vao + tong_ra,
             "series": series,
         }
+        if hourly:
+            result["hourly_series"] = hourly
+        return result
 
-    def stats_resident_vs_visitor(self, start_date, end_date, ma_khu_vuc, ma_loai_xe) -> Dict[str, Any]:
-        """1.8.2: Thống kê so sánh lượt xe Cư dân vs Khách vãng lai theo loại xe và ngày."""
-
-        history_rows = self._query_all_parking_history(start_date, end_date, ma_khu_vuc)
-        by_day: Dict[str, Dict[str, int]] = {}
-
-        for rec in history_rows:
-            v_type = str(rec.get("ma_loai_xe") or "").upper()
-            if ma_loai_xe and v_type != ma_loai_xe:
-                continue
-            day = str(rec.get("thoi_gian_vao") or rec.get("timestamp") or "")[:10]
-            if not day or not self._in_date_range(day, start_date, end_date):
-                continue
-            b = by_day.setdefault(
-                day,
-                {
-                    "ngay": day,
-                    "cu_dan_oto": 0,
-                    "cu_dan_xemay": 0,
-                    "cu_dan_tong": 0,
-                    "vang_lai_oto": 0,
-                    "vang_lai_xemay": 0,
-                    "vang_lai_tong": 0,
-                },
-            )
-            guest = str(rec.get("loai_khach") or "").lower()
-            if guest == "cu_dan":
-                if v_type == "XE_MAY":
-                    b["cu_dan_xemay"] += 1
-                else:
-                    b["cu_dan_oto"] += 1
-                b["cu_dan_tong"] += 1
-            elif guest == "vang_lai":
-                if v_type == "XE_MAY":
-                    b["vang_lai_xemay"] += 1
-                else:
-                    b["vang_lai_oto"] += 1
-                b["vang_lai_tong"] += 1
+    def stats_resident_vs_visitor(self, start_date, end_date, ma_khu_vuc, ma_loai_xe, *, include_hourly=False) -> Dict[str, Any]:
+        """1.8.2: Thống kê lượt gửi theo thời điểm vào bãi, nhóm khách và loại xe."""
 
         db = self._db()
-        conds = ["1=1"]
-        params: List[Any] = []
-        if start_date:
-            conds.append("ngay_ghi_nhan >= %s")
-            params.append(start_date[:10])
-        if end_date:
-            conds.append("ngay_ghi_nhan <= %s")
-            params.append(end_date[:10])
-        if ma_khu_vuc:
-            conds.append("ma_khu_vuc = %s")
-            params.append(ma_khu_vuc)
+        by_day: Dict[str, Dict[str, int]] = {}
+        types = {VehicleTypes.O_TO.value: "oto", VehicleTypes.XE_MAY.value: "xemay"}
+        count_fields = dict.fromkeys(("cu_dan_oto", "cu_dan_xemay", "cu_dan_tong",
+                                      "vang_lai_oto", "vang_lai_xemay", "vang_lai_tong"), 0)
+        hourly = []
+        if include_hourly and start_date == end_date and _to_date(start_date):
+            hourly = [{"gio": hour, **count_fields} for hour in range(24)]
+        seen_entries = set()
 
-        report_rows = _safe_fetch_all(
-            db,
-            f"""
-            SELECT ngay_ghi_nhan,
-                   COALESCE(SUM(so_luot_oto_vang_lai), 0) AS vl_oto,
-                   COALESCE(SUM(so_luot_xemay_vang_lai), 0) AS vl_xemay,
-                   COALESCE(SUM(so_luot_xe_cu_dan), 0) AS cd_tong
-            FROM bao_cao_luot_va_thu_phi
-            WHERE {" AND ".join(conds)}
-            GROUP BY ngay_ghi_nhan
-            ORDER BY ngay_ghi_nhan ASC
-            """,
-            tuple(params),
-        )
-        for rr in report_rows:
-            day = str(rr.get("ngay_ghi_nhan") or "")[:10]
-            if not day:
+        for rec in self._statistics_events(db, start_date, end_date, ma_khu_vuc, ma_loai_xe):
+            v_type = str(rec.get("ma_loai_xe") or "").upper()
+            guest = str(rec.get("loai_khach") or "").lower()
+            if guest not in ("cu_dan", "vang_lai"):
                 continue
-            b = by_day.setdefault(
-                day,
-                {
-                    "ngay": day,
-                    "cu_dan_oto": 0,
-                    "cu_dan_xemay": 0,
-                    "cu_dan_tong": 0,
-                    "vang_lai_oto": 0,
-                    "vang_lai_xemay": 0,
-                    "vang_lai_tong": 0,
-                },
-            )
-            rep_vl_oto = int(rr.get("vl_oto") or 0) if ma_loai_xe in ("", "O_TO") else 0
-            rep_vl_xm = int(rr.get("vl_xemay") or 0) if ma_loai_xe in ("", "XE_MAY") else 0
-            rep_cd = int(rr.get("cd_tong") or 0)
-            if rep_vl_oto > b["vang_lai_oto"]:
-                b["vang_lai_oto"] = rep_vl_oto
-            if rep_vl_xm > b["vang_lai_xemay"]:
-                b["vang_lai_xemay"] = rep_vl_xm
-            b["vang_lai_tong"] = b["vang_lai_oto"] + b["vang_lai_xemay"]
-            if rep_cd > b["cu_dan_tong"]:
-                b["cu_dan_tong"] = rep_cd
+            stay = rec.get("ma_luot_gui")
+            state = rec.get("trang_thai")
+            stamp = str(rec.get("thoi_gian_vao") or (rec.get("timestamp") if state == "dang_gui" else "") or "")
+            day = stamp[:10]
+            kind = types.get(v_type)
+            field = f"{guest}_{kind}" if kind else None
+            if not self._in_date_range(day, start_date, end_date) or (stay and stay in seen_entries):
+                continue
+            if stay:
+                seen_entries.add(stay)
+            bucket = by_day.setdefault(day, {"ngay": day, **count_fields})
+            hour = self._event_hour(stamp) if hourly else None
+            for target in (bucket,) if hour is None else (bucket, hourly[hour]):
+                target[f"{guest}_tong"] += 1
+                if field:
+                    target[field] += 1
 
         series = [by_day[k] for k in sorted(by_day.keys())]
         tong_cd = sum(x["cu_dan_tong"] for x in series)
         tong_vl = sum(x["vang_lai_tong"] for x in series)
-        return {
+        result = {
             "start_date": start_date,
             "end_date": end_date,
             "ma_khu_vuc": ma_khu_vuc,
@@ -529,21 +556,27 @@ class ParkingMonitorModel:
             "tong_vang_lai": tong_vl,
             "series": series,
         }
+        if hourly:
+            result["hourly_series"] = hourly
+        return result
 
     def stats_revenue(self, payload, start_date, end_date, group_by) -> Dict[str, Any]:
-        """1.8.3: Thống kê doanh thu theo ngày/tháng tách rõ phí cư dân và vãng lai."""
-        if group_by not in ("day", "month"):
+        """Thống kê doanh thu theo giờ, ngày hoặc tháng cho cư dân và vãng lai."""
+        if group_by not in ("hour", "day", "month"):
             group_by = "day"
         ma_khu_vuc = str(payload.get("ma_khu_vuc") or "").strip().upper()
+        ma_loai_xe = str(payload.get("ma_loai_xe") or "").strip().upper()
 
         db = self._db()
-        by_period: Dict[str, Dict[str, Any]] = {}
+        zero = Decimal("0")
+        residents: Dict[str, Decimal] = defaultdict(Decimal)
+        visitors: Dict[str, Decimal] = defaultdict(Decimal)
 
         def _period_key(date_text: str) -> str:
-            d = (date_text or "")[:10]
-            if not d:
-                return ""
-            return d[:7] if group_by == "month" else d
+            if group_by == "hour":
+                hour = self._event_hour(date_text)
+                return f"{date_text[:10]}T{hour:02d}:00" if hour is not None else ""
+            return date_text[:7] if group_by == "month" else date_text[:10]
 
         # 1. Doanh thu phí tháng cư dân (giao_dich_thanh_toan thành công)
         tx_conds = ["trang_thai_giao_dich = %s"]
@@ -555,14 +588,14 @@ class ParkingMonitorModel:
             tx_conds.append("DATE(thoi_gian_giao_dich) <= %s")
             tx_params.append(end_date[:10])
 
-        tx_rows = _safe_fetch_all(
-            db,
+        tx_period = "DATE_TRUNC('hour', thoi_gian_giao_dich)" if group_by == "hour" else "DATE(thoi_gian_giao_dich)"
+        tx_rows = db.fetch_all(
             f"""
-            SELECT DATE(thoi_gian_giao_dich) AS ngay_gd,
+            SELECT {tx_period} AS ngay_gd,
                    COALESCE(SUM(so_tien_thanh_toan), 0) AS tong_tien
             FROM giao_dich_thanh_toan
             WHERE {" AND ".join(tx_conds)}
-            GROUP BY DATE(thoi_gian_giao_dich)
+            GROUP BY {tx_period}
             ORDER BY ngay_gd ASC
             """,
             tuple(tx_params),
@@ -571,10 +604,7 @@ class ParkingMonitorModel:
             pk = _period_key(str(tr.get("ngay_gd") or ""))
             if not pk:
                 continue
-            bucket = by_period.setdefault(
-                pk, {"period": pk, "doanh_thu_cu_dan": 0.0, "doanh_thu_vang_lai": 0.0, "tong_doanh_thu": 0.0}
-            )
-            bucket["doanh_thu_cu_dan"] += float(tr.get("tong_tien") or 0)
+            residents[pk] += Decimal(str(tr.get("tong_tien") or 0))
 
         # 2. Doanh thu khách vãng lai (bao_cao_luot_va_thu_phi + fallback parking_history)
         rep_conds = ["1=1"]
@@ -588,93 +618,110 @@ class ParkingMonitorModel:
         if ma_khu_vuc:
             rep_conds.append("ma_khu_vuc = %s")
             rep_params.append(ma_khu_vuc)
+        # Tổng tiền ca chỉ phân loại được khi toàn bộ lượt vãng lai thuộc cùng một loại xe.
+        if ma_loai_xe == VehicleTypes.O_TO.value:
+            rep_conds.extend(("so_luot_oto_vang_lai > 0", "so_luot_xemay_vang_lai = 0"))
+        elif ma_loai_xe == VehicleTypes.XE_MAY.value:
+            rep_conds.extend(("so_luot_xemay_vang_lai > 0", "so_luot_oto_vang_lai = 0"))
 
-        rep_rows = _safe_fetch_all(
-            db,
+        rep_rows = db.fetch_all(
             f"""
-            SELECT ngay_ghi_nhan,
+            SELECT ngay_ghi_nhan, ma_khu_vuc, ma_nhan_vien, ca_lam_viec,
                    COALESCE(SUM(tong_tien_thu_vang_lai), 0) AS tien_vang_lai
             FROM bao_cao_luot_va_thu_phi
             WHERE {" AND ".join(rep_conds)}
-            GROUP BY ngay_ghi_nhan
+            GROUP BY ngay_ghi_nhan, ma_khu_vuc, ma_nhan_vien, ca_lam_viec
             ORDER BY ngay_ghi_nhan ASC
             """,
             tuple(rep_params),
         )
-        report_visitor_by_period: Dict[str, float] = {}
+        reports = {}
         for rr in rep_rows:
-            pk = _period_key(str(rr.get("ngay_ghi_nhan") or ""))
-            if pk:
-                report_visitor_by_period[pk] = report_visitor_by_period.get(pk, 0.0) + float(
-                    rr.get("tien_vang_lai") or 0
-                )
+            day = str(rr.get("ngay_ghi_nhan") or "")[:10]
+            if day:
+                reports[_report_scope(day, rr)] = Decimal(str(rr.get("tien_vang_lai") or 0))
 
-        hist_visitor_by_period: Dict[str, float] = {}
-        for rec in self._query_all_parking_history(start_date, end_date, ma_khu_vuc):
-            if str(rec.get("loai_khach") or "").lower() != "vang_lai":
+        payments = defaultdict(Decimal)
+        visitor_without_hour = zero
+        for rec in self._visitor_payments(db, start_date, end_date, ma_khu_vuc, ma_loai_xe):
+            timestamp = str(rec.get("thoi_gian_ra") or rec.get("timestamp") or "")
+            day = timestamp[:10]
+            amount = Decimal(str(rec.get("tien_thu") or 0))
+            payments[_report_scope(day, rec)] += amount
+            if period := _period_key(timestamp):
+                visitors[period] += amount
+            else:
+                visitor_without_hour += amount
+        for scope, amount in _unmatched_shift_totals(reports, payments).items():
+            if not amount:
                 continue
-            out_day = str(rec.get("thoi_gian_ra") or rec.get("timestamp") or "")[:10]
-            if not out_day or not self._in_date_range(out_day, start_date, end_date):
-                continue
-            pk = _period_key(out_day)
-            if pk:
-                hist_visitor_by_period[pk] = hist_visitor_by_period.get(pk, 0.0) + float(
-                    rec.get("tien_thu") or 0
-                )
+            if group_by == "hour":
+                visitor_without_hour += amount
+            else:
+                visitors[_period_key(scope[0])] += amount
 
-        all_vis_periods = set(report_visitor_by_period.keys()) | set(hist_visitor_by_period.keys())
-        for pk in all_vis_periods:
-            vis_amount = max(
-                report_visitor_by_period.get(pk, 0.0),
-                hist_visitor_by_period.get(pk, 0.0),
-            )
-            bucket = by_period.setdefault(
-                pk, {"period": pk, "doanh_thu_cu_dan": 0.0, "doanh_thu_vang_lai": 0.0, "tong_doanh_thu": 0.0}
-            )
-            bucket["doanh_thu_vang_lai"] += vis_amount
+        series = []
+        for period in sorted(residents.keys() | visitors.keys()):
+            resident = residents.get(period, zero)
+            visitor = visitors.get(period, zero)
+            series.append({"period": period, "doanh_thu_cu_dan": float(resident), "doanh_thu_vang_lai": float(visitor),
+                           "tong_doanh_thu": float(resident + visitor)})
 
-        series: List[Dict[str, Any]] = []
-        for pk in sorted(by_period.keys()):
-            b = by_period[pk]
-            b["tong_doanh_thu"] = b["doanh_thu_cu_dan"] + b["doanh_thu_vang_lai"]
-            series.append(b)
-
-        total_cd = sum(x["doanh_thu_cu_dan"] for x in series)
-        total_vl = sum(x["doanh_thu_vang_lai"] for x in series)
-        return {
+        total_cd = sum(residents.values())
+        total_vl = sum(visitors.values()) + visitor_without_hour
+        result = {
             "group_by": group_by,
             "start_date": start_date,
             "end_date": end_date,
-            "doanh_thu_cu_dan": total_cd,
-            "doanh_thu_vang_lai": total_vl,
-            "tong_doanh_thu": total_cd + total_vl,
+            "doanh_thu_cu_dan": float(total_cd),
+            "doanh_thu_vang_lai": float(total_vl),
+            "tong_doanh_thu": float(total_cd + total_vl),
             "series": series,
         }
+        if group_by == "hour":
+            result["doanh_thu_vang_lai_chua_ro_gio"] = float(visitor_without_hour)
+        return result
 
-    @staticmethod
-    def _resolve_image_base64(value: Any) -> str:
-        """Trả về chuỗi Base64 của ảnh từ raw base64 hoặc đường dẫn file trên đĩa."""
-        if not value:
-            return ""
-        text = str(value).strip()
-        if not text:
-            return ""
-        if text.startswith("data:image/"):
-            return text.split(",", 1)[1] if "," in text else text
-        candidate = Path(text)
-        if candidate.is_file():
-            try:
-                return base64.b64encode(candidate.read_bytes()).decode("ascii")
-            except OSError:
-                return ""
-        # Nếu nằm tương đối dưới thư mục project/storage
-        rel = BASE_DIR / text
-        if rel.is_file():
-            try:
-                return base64.b64encode(rel.read_bytes()).decode("ascii")
-            except OSError:
-                return ""
-        return text
+    def _visitor_payments(self, db, start_date, end_date, ma_khu_vuc, ma_loai_xe):
+        conditions = ["chi_tiet->>'loai_khach' = 'vang_lai'"]
+        params: List[Any] = []
+        if start_date:
+            conditions.append("thoi_gian_ra >= %s::date")
+            params.append(start_date[:10])
+        if end_date:
+            conditions.append("thoi_gian_ra < %s::date + INTERVAL '1 day'")
+            params.append(end_date[:10])
+        if ma_khu_vuc:
+            conditions.append("chi_tiet->>'ma_khu_vuc' = %s")
+            params.append(ma_khu_vuc)
+        if ma_loai_xe:
+            conditions.append("chi_tiet->>'ma_loai_xe' = %s")
+            params.append(ma_loai_xe)
+        ledger = db.fetch_all(
+            f"""
+            SELECT ma_luot_gui, thoi_gian_ra, tien_thu, ma_nhan_vien,
+                   chi_tiet->>'ma_khu_vuc' AS ma_khu_vuc, chi_tiet->>'ca_lam_viec' AS ca_lam_viec
+            FROM giao_dich_ra_theo_ca
+            WHERE {" AND ".join(conditions)}
+            """,
+            tuple(params),
+        )
+        seen = {row["ma_luot_gui"] for row in ledger}
+        yield from ledger
+        for rec in self._query_all_parking_history(start_date, end_date, ma_khu_vuc):
+            if rec.get("loai_khach") != "vang_lai" or rec.get("trang_thai") != "da_ra_bai":
+                continue
+            if ma_loai_xe and rec.get("ma_loai_xe") != ma_loai_xe:
+                continue
+            stay_id = rec.get("ma_luot_gui")
+            if stay_id and stay_id in seen:
+                continue
+            timestamp = str(rec.get("thoi_gian_ra") or rec.get("timestamp") or "")
+            if not self._in_date_range(timestamp, start_date, end_date):
+                continue
+            if stay_id:
+                seen.add(stay_id)
+            yield rec
 
     def _merged_parking_sessions(
         self,
@@ -686,33 +733,15 @@ class ParkingMonitorModel:
         ma_loai_xe: str = "",
     ) -> List[Dict[str, Any]]:
         """Gộp các dòng log `dang_gui` và `da_ra_bai` cùng `ma_luot_gui` thành bản ghi đầy đủ."""
-        raw = self.file_logger.query_logs(
-            "parking_history",
-            start_date=start_date or None,
-            end_date=end_date or None,
-            limit=0,
-        )
-        # query_logs trả mới nhất trước -> duyệt đảo ngược (cũ -> mới) để dòng mới ghi đè đúng
-        merged: Dict[str, Dict[str, Any]] = {}
-        for rec in reversed(raw):
-            sid = str(rec.get("ma_luot_gui") or "").strip()
-            if not sid:
-                sid = f"AUTO-{rec.get('bien_so_xe', '')}-{rec.get('timestamp', '')}"
-            existing = merged.get(sid, {})
-            combined = dict(existing)
-            for k, v in rec.items():
-                if v not in (None, "") or k not in combined:
-                    combined[k] = v
-            merged[sid] = combined
-
-        plate_kw = bien_so_xe.strip().upper()
+        sessions = parking_sessions(self.file_logger, self._db(), start_date=start_date, end_date=end_date)
+        plate_kw = normalize_plate(bien_so_xe).replace("-", "").replace(".", "")
         zone_kw = ma_khu_vuc.strip().upper()
         guest_kw = loai_khach.strip().lower()
         type_kw = ma_loai_xe.strip().upper()
 
         results: List[Dict[str, Any]] = []
-        for item in merged.values():
-            if plate_kw and plate_kw not in str(item.get("bien_so_xe") or "").upper():
+        for item in sessions:
+            if plate_kw and plate_kw not in normalize_plate(str(item.get("bien_so_xe") or "")).replace("-", "").replace(".", ""):
                 continue
             if zone_kw and str(item.get("ma_khu_vuc") or "").upper() != zone_kw:
                 continue
@@ -722,10 +751,6 @@ class ParkingMonitorModel:
                 continue
             results.append(item)
 
-        results.sort(
-            key=lambda x: str(x.get("thoi_gian_vao") or x.get("timestamp") or ""),
-            reverse=True,
-        )
         return results
 
     def history_entries(self, payload, start_date, end_date, ma_khu_vuc, bien_so_xe) -> Dict[str, Any]:
@@ -733,17 +758,29 @@ class ParkingMonitorModel:
         loai_khach = str(payload.get("loai_khach") or "").strip()
         ma_loai_xe = str(payload.get("ma_loai_xe") or "").strip()
         limit = int(payload.get("limit") or 200)
+        include_images = payload.get("include_images", True)
 
         sessions = self._merged_parking_sessions(
             start_date=start_date,
-            end_date=end_date,
             ma_khu_vuc=ma_khu_vuc,
             bien_so_xe=bien_so_xe,
             loai_khach=loai_khach,
             ma_loai_xe=ma_loai_xe,
         )
+        # Ngày lọc theo lần vào; lần ra của cùng lượt có thể được ghi ở tệp ngày sau.
+        first_day, last_day = _to_date(start_date), _to_date(end_date)
+        matching_entries = []
+        for s in sessions:
+            entry_time = s.get("thoi_gian_vao") or s.get("timestamp") or ""
+            entry_day = _to_date(entry_time)
+            if entry_day and ((first_day and entry_day < first_day) or (last_day and entry_day > last_day)):
+                continue
+            matching_entries.append((s, entry_time))
+
         items: List[Dict[str, Any]] = []
-        for s in sessions[:limit]:
+        for s, entry_time in matching_entries[:limit]:
+            departed = s.get("trang_thai") == "da_ra_bai" or bool(s.get("thoi_gian_ra"))
+            paid = s.get("tien_thu")
             items.append(
                 {
                     "ma_luot_gui": s.get("ma_luot_gui") or "",
@@ -751,9 +788,12 @@ class ParkingMonitorModel:
                     "bien_so_xe": s.get("bien_so_xe") or "",
                     "ma_loai_xe": s.get("ma_loai_xe") or "",
                     "ma_khu_vuc": s.get("ma_khu_vuc") or "",
+                    "ten_khu_vuc": s.get("ten_khu_vuc") or "",
                     "ma_vi_tri": s.get("ma_vi_tri") or "",
-                    "thoi_gian_vao": s.get("thoi_gian_vao") or s.get("timestamp") or "",
-                    "anh_vao": self._resolve_image_base64(s.get("anh_vao")),
+                    "thoi_gian_vao": entry_time,
+                    "thoi_gian_ra": (s.get("thoi_gian_ra") or s.get("timestamp") or "") if departed else "",
+                    "tien_thu": float(paid) if departed and paid not in (None, "") else None,
+                    "anh_vao": parking_image_base64(s.get("anh_vao")) if include_images else "",
                     "ma_nhan_vien_vao": s.get("ma_nhan_vien_vao"),
                     "trang_thai": s.get("trang_thai") or "dang_gui",
                 }
@@ -768,6 +808,7 @@ class ParkingMonitorModel:
         loai_khach = str(payload.get("loai_khach") or "").strip()
         ma_loai_xe = str(payload.get("ma_loai_xe") or "").strip()
         limit = int(payload.get("limit") or 200)
+        include_images = payload.get("include_images", True)
 
         sessions = self._merged_parking_sessions(
             start_date=start_date,
@@ -783,12 +824,13 @@ class ParkingMonitorModel:
             if s.get("trang_thai") == "da_ra_bai" or bool(s.get("thoi_gian_ra"))
         ]
         exited.sort(
-            key=lambda x: str(x.get("thoi_gian_ra") or x.get("timestamp") or ""),
+            key=lambda x: str(x.get("thoi_gian_ra") or x.get("timestamp") or "").replace(" ", "T", 1),
             reverse=True,
         )
 
         items: List[Dict[str, Any]] = []
         for s in exited[:limit]:
+            paid = s.get("tien_thu")
             items.append(
                 {
                     "ma_luot_gui": s.get("ma_luot_gui") or "",
@@ -796,11 +838,12 @@ class ParkingMonitorModel:
                     "bien_so_xe": s.get("bien_so_xe") or "",
                     "ma_loai_xe": s.get("ma_loai_xe") or "",
                     "ma_khu_vuc": s.get("ma_khu_vuc") or "",
+                    "ten_khu_vuc": s.get("ten_khu_vuc") or "",
                     "ma_vi_tri": s.get("ma_vi_tri") or "",
                     "thoi_gian_vao": s.get("thoi_gian_vao") or "",
                     "thoi_gian_ra": s.get("thoi_gian_ra") or s.get("timestamp") or "",
-                    "tien_thu": float(s.get("tien_thu") or 0),
-                    "anh_ra": self._resolve_image_base64(s.get("anh_ra")),
+                    "tien_thu": float(paid) if paid not in (None, "") else None,
+                    "anh_ra": parking_image_base64(s.get("anh_ra")) if include_images else "",
                     "ma_nhan_vien_ra": s.get("ma_nhan_vien_ra"),
                     "trang_thai": s.get("trang_thai") or "da_ra_bai",
                 }
@@ -815,7 +858,8 @@ class ParkingMonitorModel:
         if not ma_luot_gui:
             raise BusinessError("Thiếu `ma_luot_gui` để xem chi tiết lượt gửi.")
 
-        sessions = self._merged_parking_sessions()
+        db = self._db()
+        sessions = parking_sessions(self.file_logger, db, stay_id=ma_luot_gui)
         target = next((s for s in sessions if str(s.get("ma_luot_gui") or "") == ma_luot_gui), None)
         if target is None:
             # Kiểm tra thêm trong StateStore phòng trường hợp chưa ghi file log
@@ -827,7 +871,6 @@ class ParkingMonitorModel:
         if target is None:
             raise BusinessError(f"Không tìm thấy lượt gửi '{ma_luot_gui}'.")
 
-        db = self._db()
         nv_vao_name = ""
         nv_ra_name = ""
         if target.get("ma_nhan_vien_vao") is not None:
@@ -847,10 +890,10 @@ class ParkingMonitorModel:
 
         detail = {
             **target,
-            "anh_vao": self._resolve_image_base64(target.get("anh_vao")),
-            "anh_ra": self._resolve_image_base64(target.get("anh_ra")),
+            "anh_vao": parking_image_base64(target.get("anh_vao")),
+            "anh_ra": parking_image_base64(target.get("anh_ra")),
             "ten_nhan_vien_vao": nv_vao_name,
             "ten_nhan_vien_ra": nv_ra_name,
-            "tien_thu": float(target.get("tien_thu") or 0),
+            "tien_thu": float(target["tien_thu"]) if target.get("tien_thu") is not None else None,
         }
         return {"session": detail}

@@ -1,0 +1,64 @@
+QDialog QLabel, QDialog QAbstractButton, QDialog QAbstractItemView, QDialog QComboBox,
+QDialog QLineEdit, QDialog QTextEdit, QDialog QHeaderView {
+    font-family: "Times New Roman";
+}
+
+QLineEdit {
+    background-color: #F5F4F0;
+    color: #24392F;
+    border-color: #BDCEC4;
+    selection-background-color: #D8E4DF;
+    selection-color: #24392F;
+}
+
+QLineEdit:focus {
+    border: 1.5px solid #1F6F54;
+}
+
+QPushButton[variant="primary"], QPushButton[variant="teal"] {
+    background-color: #1F6F54;
+    color: #F5F4F0;
+    border: 1px solid #1F6F54;
+}
+
+QPushButton[variant="primary"]:hover, QPushButton[variant="teal"]:hover {
+    background-color: #185E46;
+    border-color: #185E46;
+}
+
+QPushButton[variant="primary"]:pressed, QPushButton[variant="teal"]:pressed {
+    background-color: #124C38;
+}
+
+QPushButton[variant="primary"]:focus, QPushButton[variant="teal"]:focus {
+    border: 2px solid #D9B061;
+}
+
+QPushButton[variant="primary"]:disabled, QPushButton[variant="teal"]:disabled {
+    background-color: #D8E4DF;
+    border-color: #BECFC6;
+    color: #52685B;
+}
+
+QTableWidget {
+    background-color: #FCFBF8;
+    alternate-background-color: #F0F3EF;
+    border-color: #BECFC6;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QTableWidget::item {
+    border-bottom-color: #E0E8E2;
+}
+
+QTableWidget::item:hover, QTableWidget::item:selected {
+    background-color: #D8E4DF;
+    color: #173D30;
+}
+
+QHeaderView::section {
+    background-color: #D8E4DF;
+    color: #354C40;
+    border-bottom-color: #BECFC6;
+}

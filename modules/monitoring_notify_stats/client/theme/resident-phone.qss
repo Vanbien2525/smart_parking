@@ -1,0 +1,34 @@
+QLabel, QLabel#ResidentProfileName, QLabel#ResidentVehicleCount,
+QAbstractButton, QLineEdit, QComboBox, QAbstractItemView, QHeaderView, QTabBar, QTextBrowser {
+    font-family: "Times New Roman";
+}
+
+QScrollArea#ResidentPageScroll {
+    background-color: transparent;
+    border: none;
+}
+
+QLabel#ResidentProfileName {
+    font-size: 22px;
+}
+
+QLabel#OverviewProfileName {
+    font-size: 22px;
+}
+
+QLabel#OverviewAvatar {
+    border-radius: 34px;
+    font-size: 31px;
+}
+
+QLabel#ResidentVehicleCount {
+    font-size: 23px;
+}
+
+QPushButton, QComboBox, QLineEdit {
+    min-height: 26px;
+}
+
+QTableWidget::item, QHeaderView::section {
+    padding: 5px 6px;
+}

@@ -1,0 +1,66 @@
+QDialog#ResidentNoticeDetail, QDialog#StaffNoticeDetail {
+    background-color: #F5F4F0;
+}
+
+QWidget#ResidentNotices > QTableWidget {
+    background-color: rgba(252, 251, 248, 222);
+}
+
+QLabel#ResidentNoticeCount {
+    color: #1F6F54;
+    font-weight: 700;
+}
+
+QComboBox, QTextBrowser#ResidentNoticeBody {
+    background-color: #FCFBF8;
+    color: #24392F;
+    border: 1px solid #BDCEC4;
+    border-radius: 8px;
+}
+
+QComboBox:focus {
+    border-color: #1F6F54;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #FCFBF8;
+    color: #24392F;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QLabel#ResidentNoticeMeta {
+    color: #465E52;
+}
+
+QTextBrowser#ResidentNoticeBody {
+    padding: 10px;
+    selection-background-color: #D8E4DF;
+    selection-color: #173D30;
+}
+
+QWidget#StaffNotices QLabel, QWidget#StaffNotices QComboBox,
+QWidget#StaffNotices QAbstractItemView, QWidget#StaffNotices QHeaderView,
+QDialog#StaffNoticeDetail QLabel, QDialog#StaffNoticeDetail QTextBrowser, QDialog#StaffNoticeDetail QPushButton {
+    font-family: "Times New Roman";
+    font-size: 15px;
+}
+
+QWidget#StaffNotices QFrame#SectionCard, QDialog#StaffNoticeDetail QFrame#SectionCard,
+QDialog#ResidentNoticeDetail QFrame#SectionCard {
+    background-color: rgba(252, 251, 248, 222);
+    border: 1px solid #BECFC6;
+    border-top: 3px solid #D8E4DF;
+    border-radius: 12px;
+}
+
+QWidget#StaffNotices QLabel.CardTitle, QDialog#StaffNoticeDetail QLabel.CardTitle,
+QDialog#ResidentNoticeDetail QLabel.CardTitle {
+    color: #1F6F54;
+    font-size: 17px;
+    font-weight: 700;
+}
+
+QWidget#StaffNotices QTableWidget {
+    background-color: transparent;
+}

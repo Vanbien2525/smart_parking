@@ -39,6 +39,7 @@ class Parking3DSceneWidget(QWidget):
     def __init__(self, columns: int = 4, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._columns = max(1, int(columns))
+        self.slot_styles = SLOT_STATE_STYLES
         self._slots: List[Dict[str, Any]] = []
 
         self._yaw_deg = self.DEFAULT_YAW_DEG
@@ -245,7 +246,7 @@ class Parking3DSceneWidget(QWidget):
         plate = str(slot.get("bien_so_xe") or "").strip()
         vehicle_type = str(slot.get("ma_loai_xe") or "O_TO")
 
-        style = SLOT_STATE_STYLES.get(status, SLOT_STATE_STYLES["trong"])
+        style = self.slot_styles.get(status, self.slot_styles["trong"])
         bg_color = QColor(style["bg"])
         border_color = QColor(style["border"])
         text_color = QColor(style["text"])

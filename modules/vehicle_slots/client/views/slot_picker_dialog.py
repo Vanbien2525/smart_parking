@@ -7,10 +7,11 @@ Dùng chung cho:
 """
 
 import base64
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap, QTransform
+from PySide6.QtGui import QIcon, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QScroller,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -28,21 +30,33 @@ from PySide6.QtWidgets import (
 
 from modules.core_network.client.network.socket_client import SocketClient
 from modules.monitoring_notify_stats.client.theme.components import (
-    PlateBadge,
-    SectionCard,
     StatusBadge,
     set_button_variant,
 )
-from modules.monitoring_notify_stats.client.theme.tokens import Colors, Fonts, SLOT_STATE_STYLES
+from modules.monitoring_notify_stats.client.theme.resident_media import invoice_icon, parking_icon
+from modules.monitoring_notify_stats.client.theme.tokens import Colors, Fonts, PARKING_BADGE_STYLES, SLOT_STATE_STYLES
+from modules.monitoring_notify_stats.client.theme.role_shell import (
+    apply_resident_emerald_stylesheet, emerald_card, resident_phone_dialog_size,
+)
 from modules.core_network.shared.constants import VehicleTypes
 from modules.vehicle_slots.client.controllers.slot_picker import SlotPickerController
+
+
+_APPROVAL_THEME = Path(__file__).with_name("request-approval.qss")
+_SLOT_STYLES = {
+    "success": PARKING_BADGE_STYLES["trong"],
+    "primary": {"bg": "#F3E7CB", "border": "#D9B061", "text": "#694515"},
+    "danger": PARKING_BADGE_STYLES["ngung_su_dung"],
+    "neutral": PARKING_BADGE_STYLES["neutral"],
+}
 
 
 class CavetPreviewWidget(QWidget):
     """Khung hiển thị ảnh cà-vẹt hỗ trợ Phóng to (+), Thu nhỏ (-), Xoay 90° & Reset."""
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, parent: Optional[QWidget] = None, *, phone_mode: bool = False, themed: bool = False) -> None:
         super().__init__(parent)
+        self._phone_mode = phone_mode
         self._base_pixmap: Optional[QPixmap] = None
         self._zoom = 1.0
         self._angle = 0
@@ -54,17 +68,19 @@ class CavetPreviewWidget(QWidget):
         toolbar = QHBoxLayout()
         toolbar.setSpacing(6)
 
-        self.btn_zoom_out = QPushButton("- Thu nhỏ")
-        self.btn_zoom_in = QPushButton("+ Phóng to")
+        self.btn_zoom_out = QPushButton("−" if phone_mode else "- Thu nhỏ")
+        self.btn_zoom_in = QPushButton("+" if phone_mode else "+ Phóng to")
+        if phone_mode:
+            self.btn_zoom_out.setAccessibleName("Thu nhỏ")
+            self.btn_zoom_in.setAccessibleName("Phóng to")
         self.btn_rotate = QPushButton("Xoay 90°")
         self.btn_reset = QPushButton("Mặc định")
         for btn in (self.btn_zoom_out, self.btn_zoom_in, self.btn_rotate, self.btn_reset):
             set_button_variant(btn, "default", "sm")
 
         self.lbl_zoom = QLabel("100%")
-        self.lbl_zoom.setStyleSheet(
-            f"font-family: {Fonts.MONO_FAMILY}; font-size: 12px; color: {Colors.TEXT_MUTED};"
-        )
+        family = '"Times New Roman"' if phone_mode or themed else Fonts.MONO_FAMILY
+        self.lbl_zoom.setStyleSheet(f"font-family: {family}; font-size: 12px; color: {Colors.TEXT_MUTED};")
 
         self.btn_zoom_out.clicked.connect(lambda: self._adjust_zoom(-0.2))
         self.btn_zoom_in.clicked.connect(lambda: self._adjust_zoom(0.2))
@@ -82,15 +98,24 @@ class CavetPreviewWidget(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setMinimumHeight(260)
-        self.scroll.setStyleSheet(
-            f"QScrollArea {{ background-color: {Colors.BG_ELEVATED}; "
-            f"border: 1px solid {Colors.BORDER}; border-radius: 10px; }}"
-        )
+        if themed:
+            self.scroll.setObjectName("ApprovalCavetPreview")
+        else:
+            self.scroll.setStyleSheet(
+                f"QScrollArea {{ background-color: {Colors.BG_ELEVATED}; "
+                f"border: 1px solid {Colors.BORDER}; border-radius: 10px; }}"
+            )
 
         self.lbl_image = QLabel("Chưa có ảnh cà-vẹt")
         self.lbl_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_image.setStyleSheet(f"color: {Colors.TEXT_MUTED}; padding: 16px;")
         self.scroll.setWidget(self.lbl_image)
+        if themed:
+            self.scroll.viewport().setAutoFillBackground(False)
+            self.lbl_image.setAutoFillBackground(False)
+        if phone_mode:
+            self.lbl_image.setWordWrap(True)
+            QScroller.grabGesture(self.scroll.viewport(), QScroller.ScrollerGestureType.TouchGesture)
         root.addWidget(self.scroll, 1)
 
     def set_base64_image(self, b64_str: str) -> bool:
@@ -148,7 +173,8 @@ class CavetPreviewWidget(QWidget):
                 QTransform().rotate(self._angle),
                 Qt.TransformationMode.SmoothTransformation,
             )
-        target_w = max(80, int(min(transformed.width(), 540) * self._zoom))
+        fit_width = self.window().width() - 72 if self._phone_mode else 540
+        target_w = max(80, int(min(transformed.width(), fit_width) * self._zoom))
         target_h = max(80, int(min(transformed.height(), 420) * self._zoom))
         scaled = transformed.scaled(
             target_w,
@@ -171,20 +197,38 @@ class ZoomableCavetDialog(QDialog):
         ma_phuong_tien: Optional[int] = None,
         duong_dan_cavet: str = "",
         parent: Optional[QWidget] = None,
+        *,
+        images: Optional[List[str]] = None,
+        icon: QIcon | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumSize(680, 540)
+        phone = bool(getattr(parent, "phone_mode", False))
+        if icon is not None:
+            self.setObjectName("ApprovalCavetDialog")
+            self.setWindowIcon(icon)
+            apply_resident_emerald_stylesheet(self, _APPROVAL_THEME, phone_mode=phone)
+        if phone:
+            self.resize(resident_phone_dialog_size(parent))
+        else:
+            self.setMinimumSize(680, 540)
         self.setModal(True)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
+        root.setContentsMargins(*(10, 12, 10, 12) if phone else (18, 16, 18, 16))
         root.setSpacing(12)
 
-        self.preview = CavetPreviewWidget(self)
+        self.preview = CavetPreviewWidget(self, phone_mode=phone, themed=icon is not None)
         root.addWidget(self.preview, 1)
 
-        if image_base64:
+        if images:
+            if len(images) > 1:
+                picker = QComboBox()
+                picker.addItems([f"Ảnh {index + 1} / {len(images)}" for index in range(len(images))])
+                picker.currentIndexChanged.connect(lambda index: self.preview.set_base64_image(images[index]))
+                root.insertWidget(0, picker)
+            self.preview.set_base64_image(images[0])
+        elif image_base64:
             self.preview.set_base64_image(image_base64)
         elif socket_client is not None and (ma_phuong_tien is not None or duong_dan_cavet):
             controller = SlotPickerController(socket_client)
@@ -208,8 +252,9 @@ class InteractiveSlotPicker(QWidget):
 
     selection_changed = Signal(str)
 
-    def __init__(self, ma_loai_xe: str = VehicleTypes.O_TO.value, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, ma_loai_xe: str = VehicleTypes.O_TO.value, parent: Optional[QWidget] = None, *, columns: int = 4) -> None:
         super().__init__(parent)
+        self._columns = columns
         self._ma_loai_xe = str(ma_loai_xe or VehicleTypes.O_TO.value).upper()
         self._selected_code: Optional[str] = None
         self._zones: List[Dict[str, Any]] = []
@@ -232,17 +277,18 @@ class InteractiveSlotPicker(QWidget):
         root.addLayout(top_bar)
 
         self.legend_host = QWidget()
-        legend_lay = QHBoxLayout(self.legend_host)
+        legend_lay = QGridLayout(self.legend_host)
         legend_lay.setContentsMargins(0, 0, 0, 0)
         legend_lay.setSpacing(8)
-        legend_lay.addWidget(StatusBadge("Trống (Chọn được)", "success"))
-        legend_lay.addWidget(StatusBadge("Suất đã cấp sẵn cho căn hộ", "primary"))
-        legend_lay.addWidget(StatusBadge("Đang có xe / Đã cấp khác", "danger"))
-        legend_lay.addWidget(StatusBadge("Ngừng dùng / Vãng lai", "neutral"))
-        legend_lay.addStretch(1)
+        for index, (label, variant) in enumerate((
+            ("Trống (Chọn được)", "success"), ("Suất sẵn của căn hộ", "primary"),
+            ("Đang có xe / Đã cấp khác", "danger"), ("Ngừng dùng / Vãng lai", "neutral"),
+        )):
+            legend_lay.addWidget(StatusBadge(label, variant, variants=_SLOT_STYLES), index // 2, index % 2)
         root.addWidget(self.legend_host)
 
         self.scroll = QScrollArea()
+        self.scroll.setObjectName("ApprovalSlotGrid")
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._content_host = QWidget()
@@ -250,17 +296,15 @@ class InteractiveSlotPicker(QWidget):
         self._grid_or_list.setContentsMargins(2, 2, 2, 2)
         self._grid_or_list.setSpacing(8)
         self.scroll.setWidget(self._content_host)
+        self.scroll.viewport().setAutoFillBackground(False)
+        self._content_host.setAutoFillBackground(False)
         root.addWidget(self.scroll, 1)
 
         self.lbl_selected = QLabel("Chưa chọn vị trí / khu vực")
-        self.lbl_selected.setStyleSheet(
-            f"font-family: {Fonts.MONO_FAMILY}; font-size: 13px; font-weight: 700; "
-            f"color: {Colors.ROYAL_BLUE}; padding: 6px 10px; "
-            f"background-color: {Colors.ROYAL_BLUE_SOFT}; border-radius: 8px;"
-        )
+        self.lbl_selected.setObjectName("ApprovalSelectedSlot")
         root.addWidget(self.lbl_selected)
 
-    def set_data(self, assignable_data: Dict[str, Any]) -> None:
+    def set_data(self, assignable_data: Dict[str, Any], requested_code: Optional[str] = None) -> None:
         self._ma_loai_xe = str(assignable_data.get("ma_loai_xe") or self._ma_loai_xe).upper()
         self._zones = list(assignable_data.get("zones") or [])
         self._slots = list(assignable_data.get("slots") or [])
@@ -269,7 +313,8 @@ class InteractiveSlotPicker(QWidget):
         self.cbo_zone.blockSignals(True)
         self.cbo_zone.clear()
         if self._ma_loai_xe == VehicleTypes.O_TO.value:
-            self.lbl_instruction.setText("Click vào ô đỗ trống (Xanh lá) hoặc suất sẵn của căn hộ (Xanh dương):")
+            self.lbl_instruction.setText("Chọn ô đỗ trống (xanh) hoặc suất sẵn của căn hộ (vàng).")
+            self.lbl_instruction.setWordWrap(True)
             self.cbo_zone.setVisible(True)
             self.legend_host.setVisible(True)
             self.cbo_zone.addItem("Tất cả khu vực ô tô", "")
@@ -288,6 +333,17 @@ class InteractiveSlotPicker(QWidget):
                 self._selected_code = str(pre[0].get("ma_vi_tri") or "")
         elif self._zones:
             self._selected_code = str(self._zones[0].get("ma_khu_vuc") or "")
+
+        if requested_code:
+            self.lbl_instruction.setText(f"Chỗ cư dân đã đăng ký: {requested_code}")
+            if self._ma_loai_xe == VehicleTypes.O_TO.value:
+                self._slots = [dict(s, assignable=s.get("assignable") and s["ma_vi_tri"] == requested_code)
+                               for s in self._slots]
+                available = any(s["assignable"] for s in self._slots)
+            else:
+                self._zones = [z for z in self._zones if z["ma_khu_vuc"] == requested_code]
+                available = bool(self._zones)
+            self._selected_code = requested_code if available else None
 
         self._render_items()
         self._update_selected_banner()
@@ -326,7 +382,7 @@ class InteractiveSlotPicker(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(10)
 
-        cols = 4
+        cols = self._columns
         for idx, slot in enumerate(filtered):
             code = str(slot.get("ma_vi_tri") or "")
             status = str(slot.get("trang_thai_vi_tri") or "trong")
@@ -343,24 +399,18 @@ class InteractiveSlotPicker(QWidget):
 
             if is_pre:
                 sub = "Suất sẵn CH"
-                bg, border, fg = "#DBEAFE", Colors.ROYAL_BLUE, "#1E40AF"
+                style = _SLOT_STYLES["primary"]
             elif assignable:
                 sub = "Trống"
-                st = SLOT_STATE_STYLES["trong"]
-                bg, border, fg = st["bg"], st["border"], st["text"]
-            elif slot.get("nhom_vi_tri") == "vi_tri_vang_lai":
-                sub = "Vãng lai"
-                st = SLOT_STATE_STYLES["ngung_su_dung"]
-                bg, border, fg = st["bg"], st["border"], st["text"]
+                style = _SLOT_STYLES["success"]
             else:
                 sub = plate or SLOT_STATE_STYLES.get(status, SLOT_STATE_STYLES["ngung_su_dung"])["label"]
-                st = SLOT_STATE_STYLES.get(status, SLOT_STATE_STYLES["ngung_su_dung"])
-                bg, border, fg = st["bg"], st["border"], st["text"]
+                style = _SLOT_STYLES["neutral" if status in ("ngung_su_dung", "trong") else "danger"]
 
             btn.setText(f"{code}\n{sub}")
-            btn.setProperty("base_bg", bg)
-            btn.setProperty("base_border", border)
-            btn.setProperty("base_fg", fg)
+            btn.setProperty("base_bg", style["bg"])
+            btn.setProperty("base_border", style["border"])
+            btn.setProperty("base_fg", style["text"])
             btn.clicked.connect(lambda _c=False, c=code: self._on_pick(c))
             self._tile_buttons[code] = btn
             self._style_tile(btn, selected=(code == self._selected_code))
@@ -385,8 +435,8 @@ class InteractiveSlotPicker(QWidget):
             card = QFrame()
             is_sel = code == self._selected_code
             card.setStyleSheet(
-                f"QFrame {{ background-color: {'#EFF6FF' if is_sel else Colors.BG_CARD}; "
-                f"border: {'2px solid ' + Colors.ROYAL_BLUE if is_sel else '1px solid ' + Colors.BORDER}; "
+                f"QFrame {{ background-color: {'#D8E4DF' if is_sel else '#FCFBF8'}; "
+                f"border: {'2px solid #1F6F54' if is_sel else '1px solid #BECFC6'}; "
                 f"border-radius: 10px; }}"
             )
             lay = QVBoxLayout(card)
@@ -414,11 +464,11 @@ class InteractiveSlotPicker(QWidget):
 
     def _style_tile(self, btn: QPushButton, selected: bool) -> None:
         bg = btn.property("base_bg")
-        border = Colors.ROYAL_BLUE if selected else btn.property("base_border")
+        border = "#1F6F54" if selected else btn.property("base_border")
         fg = btn.property("base_fg")
         bw = "3px" if selected else "1.5px"
         btn.setStyleSheet(
-            f"QPushButton {{ font-family: {Fonts.MONO_FAMILY}; font-size: 12px; font-weight: 700; "
+            f"QPushButton {{ font-size: 13px; font-weight: 700; "
             f"background-color: {bg}; color: {fg}; border: {bw} solid {border}; border-radius: 8px; padding: 6px; }}"
             f"QPushButton:hover:enabled {{ border: 2px solid {Colors.TEXT_PRIMARY}; }}"
         )
@@ -462,6 +512,9 @@ class SlotPickerDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
+        self.setObjectName("ApprovalSlotPicker")
+        self.setWindowIcon(parking_icon())
+        apply_resident_emerald_stylesheet(self, _APPROVAL_THEME)
         self.setMinimumSize(960 if show_cavet_panel else 620, 620)
         self.setModal(True)
 
@@ -473,8 +526,8 @@ class SlotPickerDialog(QDialog):
         root.setSpacing(12)
 
         info = summary_info or {}
-        header_card = SectionCard(
-            title=title,
+        header_card = emerald_card(
+            title, parking_icon(),
             subtitle=(
                 f"Căn hộ: {ma_can_ho or info.get('ma_can_ho', '-')} · "
                 f"Chủ xe: {info.get('ten_cu_dan', '-')} · "
@@ -482,24 +535,27 @@ class SlotPickerDialog(QDialog):
             ),
         )
         if info.get("bien_so_xe"):
-            header_card.add_header_widget(PlateBadge(str(info["bien_so_xe"])))
+            plate = QLabel(str(info["bien_so_xe"]))
+            plate.setTextFormat(Qt.TextFormat.PlainText)
+            plate.setObjectName("ApprovalSlotPlate")
+            header_card.add_header_widget(plate)
         root.addWidget(header_card)
 
-        self.picker = InteractiveSlotPicker(ma_loai_xe=self._ma_loai_xe, parent=self)
+        self.picker = InteractiveSlotPicker(ma_loai_xe=self._ma_loai_xe, parent=self, columns=3 if show_cavet_panel else 4)
         self.cavet_preview: Optional[CavetPreviewWidget] = None
 
         if show_cavet_panel:
             splitter = QSplitter(Qt.Orientation.Horizontal)
-            left_card = SectionCard(
-                title="Đối chiếu Giấy đăng ký xe (Cà-vẹt)",
+            left_card = emerald_card(
+                "Đối chiếu Giấy đăng ký xe (Cà-vẹt)", invoice_icon(),
                 subtitle=f"Xe: {info.get('ten_hang_dong_xe', '-')} · Màu: {info.get('mau_xe', '-')}",
             )
-            self.cavet_preview = CavetPreviewWidget(self)
+            self.cavet_preview = CavetPreviewWidget(self, themed=True)
             left_card.body_layout.addWidget(self.cavet_preview, 1)
             splitter.addWidget(left_card)
 
-            right_card = SectionCard(
-                title="Chọn Vị trí / Khu vực phân bổ",
+            right_card = emerald_card(
+                "Chọn Vị trí / Khu vực phân bổ", parking_icon(),
                 subtitle="Hỗ trợ chọn ô trống hoặc suất căn hộ đã mua sẵn",
             )
             right_card.body_layout.addWidget(self.picker, 1)
@@ -507,8 +563,8 @@ class SlotPickerDialog(QDialog):
             splitter.setSizes([430, 500])
             root.addWidget(splitter, 1)
         else:
-            pick_card = SectionCard(
-                title="Chọn Ô đỗ Ô tô trống để cấp cho Căn hộ",
+            pick_card = emerald_card(
+                "Chọn Ô đỗ Ô tô trống để cấp cho Căn hộ", parking_icon(),
                 subtitle=f"Nhu cầu vị trí cư dân ghi chú: {info.get('nhu_cau_vi_tri', '-')}",
             )
             pick_card.body_layout.addWidget(self.picker, 1)
@@ -526,13 +582,14 @@ class SlotPickerDialog(QDialog):
         btn_row.addWidget(self.btn_confirm)
         root.addLayout(btn_row)
 
+        requested = info.get("ma_vi_tri_mong_muon") or (info.get("chi_tiet_dang_ky") or {}).get("cho")
         if assignable_data is not None:
-            self.picker.set_data(assignable_data)
+            self.picker.set_data(assignable_data, requested)
         elif controller.connected():
             try:
                 resp = controller.available_spaces(self._ma_loai_xe, ma_can_ho)
                 if resp.get("ok") and isinstance(resp.get("data"), dict):
-                    self.picker.set_data(resp["data"])
+                    self.picker.set_data(resp["data"], requested)
             except Exception:
                 pass
 
